@@ -22,6 +22,13 @@ if [ ! -d "$SRC" ]; then
     https://github.com/matbo87/snes9x_3ds "$SRC"
 fi
 
+# 1b. Pre-fetch the patched-graphics library on the host; the container's git has no
+#     proxy certificate, so it can't download it itself.
+if [ ! -d "$SRC/libs/citro3d/.git" ]; then
+  git clone -q https://github.com/devkitPro/citro3d.git "$SRC/libs/citro3d"
+  git -C "$SRC/libs/citro3d" fetch -q origin tag v1.7.1
+fi
+
 # 2. Swap in our icon and banner art.
 cp "$HERE/assets/icon.png" "$SRC/resources/icon.png"
 cp "$HERE/assets/banner.png" "$SRC/resources/banner.png"
@@ -44,6 +51,7 @@ EOF
 # 5. Compile the emulator and wrap it into a CIA with makerom.
 docker run --rm -v "$SRC":/src -w /src devkitpro/devkitarm:latest bash -c '
   set -e
+  git config --global --add safe.directory "*"
   if [ -f /src/resources/banner.wav ] && command -v bannertool >/dev/null; then
     bannertool makebanner -i resources/banner.png -a resources/banner.wav -o resources/banner.bnr
   fi

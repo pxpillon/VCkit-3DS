@@ -21,7 +21,7 @@
 #include <math.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.2.0"
+#define RUNNER_VERSION "0.2.1"
 
 static void dlog(const char *fmt, ...); /* the debug log, below */
 #define USE_CORE1_SOUND 0
@@ -105,6 +105,15 @@ extern unsigned long long gambatte_prof_synth_ticks, gambatte_prof_resample_tick
 extern int gambatte_prof_doublespeed;
 static unsigned long long prof_clock(void) { return svcGetSystemTick(); }
 static int prof_ds_frames;
+/* 0.2.1: split of the emulator's time (Kirby: ~16 ms of ~19 ms a frame on
+ * the o3ds is the emulator itself). Gambatte (core-patches/time-emulator.patch)
+ * times GB::runFor (everything it emulates) and LCD::update (the picture
+ * chip: every call into the PPU goes through it) and counts LCD::update
+ * calls, because each timed call costs two clock reads (prof_clock_cost). */
+extern unsigned long long gambatte_prof_emu_ticks, gambatte_prof_lcd_ticks;
+extern unsigned long gambatte_prof_lcd_calls;
+static unsigned long long prof_run_ticks;
+static double prof_clock_cost; /* ticks per prof_clock() call */
 
 /* ---------- Sound resampling on the second CPU core (0.1.13) ---------- */
 /* 0.1.12's log (Kirby Tilt 'n' Tumble, double speed in every frame): the
@@ -198,6 +207,7 @@ static void hp_setup(float sample_rate)
 }
 static u32    rec_rate = 65536;  /* the emulator's sound rate, for the WAV header */
 static u64 upload_ticks; /* time spent handing the picture to the GPU, this frame */
+static u64 upload_ticks_sec; /* the same, summed over the current second (0.2.1 split) */
 
 /* ---------- Input and state ---------- */
 /* Tilt cartridges (MBC7): see the Tilt section */
@@ -634,6 +644,7 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
       C3D_SyncDisplayTransfer((u32*)game_linear, GX_BUFFER_DIM(256, 256),
             (u32*)game_tex.data, GX_BUFFER_DIM(256, 256), TEX_FLAGS);
       upload_ticks += svcGetSystemTick() - t0;
+      upload_ticks_sec += svcGetSystemTick() - t0;
    }
    game_sub.width  = w;
    game_sub.height = h;
@@ -995,6 +1006,20 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
             snd_thread ? "core 1" : "core 0",
             gambatte_prof_resample_ticks / TICKS_PER_MS / diag.frames,
             snd_wait_ticks / TICKS_PER_MS / diag.frames, prof_ds_frames, diag.frames);
+      {
+         double f = diag.frames, ms = TICKS_PER_MS;
+         double emu = gambatte_prof_emu_ticks / ms / f, lcd = gambatte_prof_lcd_ticks / ms / f;
+         double syn = gambatte_prof_synth_ticks / ms / f, rs = gambatte_prof_resample_ticks / ms / f;
+         double run = prof_run_ticks / ms / f, up = upload_ticks_sec / ms / f;
+         double calls = gambatte_prof_lcd_calls / f;
+         double timer = calls * 2.0 * prof_clock_cost / ms;
+         dlog("emulator split per frame: whole frame %.2f ms = emulator %.2f [CPU+memory %.2f, picture chip %.2f (%.0f calls, timers add ~%.2f), synthesis %.2f] + resampler %.2f + picture hand-off %.2f + rest %.2f",
+               run, emu, emu - lcd - syn, lcd, calls, timer, syn, rs, up, run - emu - rs - up);
+      }
+      gambatte_prof_emu_ticks = gambatte_prof_lcd_ticks = 0;
+      gambatte_prof_lcd_calls = 0;
+      prof_run_ticks = 0;
+      upload_ticks_sec = 0;
       gambatte_prof_synth_ticks = gambatte_prof_resample_ticks = 0;
       snd_wait_ticks = 0;
       prof_ds_frames = 0;
@@ -1468,6 +1493,16 @@ int main(void)
    }
 
    gambatte_prof_clock = prof_clock;
+   {
+      /* what one clock read costs, so the log can say how much the
+       * timers themselves add */
+      int i;
+      unsigned long long t0 = svcGetSystemTick(), t1;
+      for (i = 0; i < 10000; i++)
+         t1 = prof_clock();
+      prof_clock_cost = (double)(t1 - t0) / 10000.0;
+      dlog("timer: one clock read costs %.3f us", prof_clock_cost / (TICKS_PER_MS / 1000.0));
+   }
    /* 0.1.14: off again. The 0.1.13 log (Kirby): on core 1 the resampler took
     * ~9.5 ms at our 45% share, and everything on core 0 got slower (the
     * emulator ~3 ms a frame, the picture hand-off 0.2 -> 0.6 ms, the rest
@@ -1587,7 +1622,11 @@ int main(void)
       {
          pad_mask = read_pad(held);
          tilt_update();
-         retro_run();
+         {
+            u64 t_run = svcGetSystemTick();
+            retro_run();
+            prof_run_ticks += svcGetSystemTick() - t_run;
+         }
          prof_ds_frames += gambatte_prof_doublespeed;
       }
       t_core = svcGetSystemTick();

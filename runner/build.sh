@@ -5,11 +5,11 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 # Optimisation level for the Gambatte core. Its Makefile uses O2 for the 3DS;
 # 0.1.6 tries O3 to see if it lowers the ~18 ms busy-scene frames on the o3ds.
 CORE_OPT="${CORE_OPT:-O3}"
-# CIA version: makerom allows at most 15 for the last number, so 0.1.15 was followed by 0.2.0
+# CIA version: makerom allows at most 15 for the last number, so 0.1.15 was followed by 0.2.1
 IFS=. read -r MAJ MIN MIC <<< "$VERSION"
 GB_REV=c29be25df4e65241cb91830f138e2ef93a4cbdbd   # libretro/gambatte-libretro, tested
 WORK="${WORK:-$HERE/work}"

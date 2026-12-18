@@ -1,0 +1,69 @@
+--- a/libgambatte/src/video.cpp
++++ b/libgambatte/src/video.cpp
+@@ -22,6 +22,13 @@
+ #include <algorithm>
+ #include <string>
+ 
++/* VCkit: profiling hooks, see LCD::update */
++extern "C" {
++extern unsigned long long (*gambatte_prof_clock)(void);
++unsigned long long gambatte_prof_lcd_ticks = 0;
++unsigned long gambatte_prof_lcd_calls = 0;
++}
++
+ namespace gambatte
+ {
+ 
+@@ -768,6 +775,11 @@
+    if (!(ppu_.lcdc() & 0x80))
+       return;
+ 
++   /* VCkit: time the picture chip (PPU drawing + LCD events) for the
++    * host's debug log; every call into the PPU goes through here */
++   unsigned long long vckit_t0 = gambatte_prof_clock ? gambatte_prof_clock() : 0;
++   gambatte_prof_lcd_calls++;
++
+    while (cycleCounter >= eventTimes_.nextEventTime())
+    {
+       ppu_.update(eventTimes_.nextEventTime());
+@@ -775,6 +787,9 @@
+    }
+ 
+    ppu_.update(cycleCounter);
++
++   if (gambatte_prof_clock)
++      gambatte_prof_lcd_ticks += gambatte_prof_clock() - vckit_t0;
+ }
+ 
+ }
+--- a/libgambatte/src/gambatte.cpp
++++ b/libgambatte/src/gambatte.cpp
+@@ -25,6 +25,12 @@
+ #include <sstream>
+ #include <cstring>
+ 
++/* VCkit: profiling hooks, see GB::runFor */
++extern "C" {
++extern unsigned long long (*gambatte_prof_clock)(void);
++unsigned long long gambatte_prof_emu_ticks = 0;
++}
++
+ namespace gambatte {
+ struct GB::Priv {
+ 	CPU cpu;
+@@ -46,10 +52,15 @@
+ long GB::runFor(gambatte::video_pixel_t *const videoBuf, const int pitch,
+ 			gambatte::uint_least32_t *const soundBuf, std::size_t soundBufSize, unsigned &samples) {
+ 	
++	/* VCkit: time the whole emulator run (CPU, memory, picture chip and
++	 * sound synthesis) for the host's debug log */
++	unsigned long long vckit_t0 = gambatte_prof_clock ? gambatte_prof_clock() : 0;
+ 	p_->cpu.setVideoBuffer(videoBuf, pitch);
+ 	p_->cpu.setSoundBuffer(soundBuf, soundBufSize);
+ 	const long cyclesSinceBlit = p_->cpu.runFor(samples * 2);
+ 	samples = p_->cpu.fillSoundBuffer();
++	if (gambatte_prof_clock)
++		gambatte_prof_emu_ticks += gambatte_prof_clock() - vckit_t0;
+ 	
+ 	return cyclesSinceBlit < 0 ? cyclesSinceBlit : static_cast<long>(samples) - (cyclesSinceBlit >> 1);
+ }

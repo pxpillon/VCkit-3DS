@@ -8,20 +8,29 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
 
 | VCkit setting | Snes9x 3DS | RetroArch 3DS |
 |---|---|---|
-| Screen size | `ScreenStretch` (1:1, 4:3, CRT, fit, full) | `aspect_ratio_index`, `video_scale_integer` |
-| Filter (sharp / smooth) | `ScreenFilter` (sharp, smooth, balanced) | `video_smooth` (on/off) |
+| Game screen (top / bottom) | `GameScreen` | VCkit's patch (1.0.10, `ctr_gfx.c`) |
+| Shape: Original / 4:3 (TV) / Fill screen | `ScreenStretch` (1:1, 4:3, CRT, fit, full) | `aspect_ratio_index` |
+| Size: Whole steps / As big as fits | `ScreenStretch` 1:1 vs fit | `video_scale_integer` |
+| Smoothing (bilinear), **default Off** | `ScreenFilter` (sharp, smooth, balanced) | `video_smooth` |
 | 3D | `Intensity3D`, `Disable3DSlider` | `video_3ds_display_mode` (3D, 2D 400px, 2D 800px) |
 | Volume | `Volume` | `audio_volume` |
 | Show FPS | `ShowFPS` | `fps_show` |
 | Save state slot | `CurrentSaveSlot` (1 to 5) | `state_slot` |
 | Auto save state on close | `AutoSavestate` | `savestate_auto_save` / `_load` |
 | State picture | `SaveStateScreenshots` | `savestate_thumbnail_enable` |
-| Border / overlay image | `GameOverlay`, `GameScreenBg` | `input_overlay` (master's ctr driver draws them) |
+| Border picture: On / Off (the picture is picked in the app) | `GameOverlay`, `GameScreenBg` | `input_overlay` (master's ctr driver draws them) |
 | Circle Pad as D-Pad | `BindCirclePad` | `input_player1_analog_dpad_mode` |
 | Button mapping | `ButtonMapping` | input remap file |
 | Turbo buttons | `Turbo` | `input_turbo_*` (Gambatte also has `gambatte_turbo_period`) |
 | Hotkeys (menu, fast forward, quick save/load, screenshot) | `ButtonHotkeys` | `input_*` hotkey binds |
 | Audio buffer | `AudioBuffer` | `audio_latency` |
+
+## Set up in the app, changed in the menu (Roxy, 2026-12-18)
+
+- The app picks the **border picture** and packs it in the CIA, and sets each game's **starting
+  choices** (shape, size, smoothing...), as it already does for SNES (`defaults.txt`).
+- On the 3DS the menu can change them per game; the border can be turned on or off there.
+- Smoothing starts **off** everywhere (sharp pixels).
 
 ## Only one emulator has it (the menu shows it only for that system)
 
@@ -48,7 +57,7 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
 
 - Snes9x's "balanced" filter has no match in RetroArch. The menu can offer sharp/smooth for both
   and keep "balanced" as an extra for SNES.
-- Screen size names differ. The menu should use plain choices (Original, 4:3, Full) and each adapter
-  turns them into its own values.
+- Names differ per emulator. The menu uses plain choices (Original, 4:3 (TV), Fill screen; Whole
+  steps, As big as fits) and each adapter turns them into its own values.
 - Not yet checked: whether RetroArch's bottom-screen menu can be switched off cleanly, and how each
   emulator hands over the bottom screen (next research step).

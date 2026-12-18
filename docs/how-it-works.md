@@ -403,6 +403,9 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
 - **Settings file:** `menu.cfg`, `key=value` lines, value = index of the choice. Read at start,
   written on every change. The table `vkm_settings` lists each setting, its choices, its default
   and which systems show it.
+- **Screen settings** every system shares: game screen, Shape (Original / 4:3 (TV) / Fill screen),
+  Size (Whole steps / As big as fits), Smoothing (off by default), Border picture (on/off; the
+  picture itself is picked in the app), Show speed.
 - **Gestures while the game runs** (`vkm_gesture_update`): the adapter feeds it the touch every frame;
   when the touch ends it reports a tap (open the menu) or a swipe up/down (move the game) if the
   finger moved 50+ pixels up or down. Shared so both emulators behave the same.

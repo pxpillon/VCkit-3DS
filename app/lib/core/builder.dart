@@ -91,6 +91,10 @@ class CiaBuilder {
   /// gives the same ID and installs over the old one as an update.
   static int uniqueIdFor(Uint8List rom) => 0xC0000 + (getCrc32(rom) % 0x30000);
 
+  /// Build number -> title version. Build 0 is 1.0.0, build 1 is 1.0.1, ...
+  /// (micro goes to 15, minor to 63, as the 3DS allows).
+  static (int, int, int) versionFor(int build) => (1 + build ~/ 1024, (build ~/ 16) % 64, build % 16);
+
   static String _slug(String s) {
     final slug = s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
     return slug.isEmpty ? 'game' : (slug.length > 40 ? slug.substring(0, 40) : slug);
@@ -123,6 +127,11 @@ class CiaBuilder {
         'makebanner', '-i', 'banner.png', '-a', '${tpl.path}/banner.wav', '-o', 'banner.bnr',
       ], work.path);
 
+      // Each rebuild gets a higher version so the HOME Menu refreshes its cached icon.
+      final previous = (await library.list()).where((c) => c.uniqueId == uid).toList();
+      final build = previous.isEmpty ? 0 : previous.map((c) => c.build).reduce((a, b) => a > b ? a : b) + 1;
+      final (major, minor, micro) = versionFor(build);
+
       onStep?.call('Building CIA…');
       final hex = uid.toRadixString(16).toUpperCase().padLeft(5, '0');
       final id = '${_slug(req.title)}-$hex';
@@ -133,14 +142,19 @@ class CiaBuilder {
         '-DAPP_TITLE=VCKIT', '-DAPP_PRODUCT_CODE=CTR-P-V${hex.substring(hex.length - 4)}',
         '-DAPP_UNIQUE_ID=0x$hex', '-DAPP_ROMFS=${romfs.path}',
         '-DAPP_SYSTEM_MODE=64MB', '-DAPP_SYSTEM_MODE_EXT=Legacy', '-DAPP_ENCRYPTED=false',
-        '-major', '1', '-minor', '0', '-micro', '0',
+        '-major', '$major', '-minor', '$minor', '-micro', '$micro',
       ], work.path);
 
       if (!await out.exists()) throw BuildError('makerom finished but no CIA was written.');
+      // Drop older builds of the same game (e.g. when the name changed).
+      for (final old in previous) {
+        if (old.id != id) await library.delete(old);
+      }
       await library.iconFile(id).writeAsBytes(req.iconPng);
       final cia = BuiltCia(
         id: id, title: req.title, subtitle: req.subtitle, publisher: req.publisher, year: req.year,
         system: req.rom.system.label, uniqueId: uid, romName: romName, builtAt: DateTime.now(),
+        build: build,
       );
       await library.save(cia);
       return cia;

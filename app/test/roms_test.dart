@@ -19,4 +19,11 @@ void main() {
     expect(a, b);
     expect(a >= 0xC0000 && a < 0xF0000, isTrue);
   });
+
+  test('Rebuild numbers become increasing 3DS versions', () {
+    expect(CiaBuilder.versionFor(0), (1, 0, 0));
+    expect(CiaBuilder.versionFor(1), (1, 0, 1));
+    expect(CiaBuilder.versionFor(16), (1, 1, 0));
+    expect(CiaBuilder.versionFor(1024), (2, 0, 0));
+  });
 }

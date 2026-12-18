@@ -15,24 +15,26 @@ class BuiltCia {
     required this.uniqueId,
     required this.romName,
     required this.builtAt,
+    this.build = 0,
   });
 
   final String id; // also the file name stem, safe for URLs
   final String title, subtitle, publisher, year, system, romName;
   final int uniqueId;
   final DateTime builtAt;
+  final int build; // rebuild counter, sets the title version
 
   String get titleIdHex => '00040000${(uniqueId << 8).toRadixString(16).padLeft(8, '0').toUpperCase()}';
 
   Map<String, dynamic> toJson() => {
         'id': id, 'title': title, 'subtitle': subtitle, 'publisher': publisher, 'year': year,
-        'system': system, 'uniqueId': uniqueId, 'romName': romName, 'builtAt': builtAt.toIso8601String(),
+        'system': system, 'uniqueId': uniqueId, 'romName': romName, 'builtAt': builtAt.toIso8601String(), 'build': build,
       };
 
   factory BuiltCia.fromJson(Map<String, dynamic> j) => BuiltCia(
         id: j['id'], title: j['title'], subtitle: j['subtitle'] ?? '', publisher: j['publisher'] ?? '',
         year: j['year'] ?? '', system: j['system'] ?? '', uniqueId: j['uniqueId'], romName: j['romName'] ?? '',
-        builtAt: DateTime.parse(j['builtAt']),
+        builtAt: DateTime.parse(j['builtAt']), build: j['build'] ?? 0,
       );
 }
 

@@ -20,7 +20,7 @@
 #include <time.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.7"
+#define RUNNER_VERSION "0.1.8"
 #ifndef CORE_OPT
 #define CORE_OPT "O2"
 #endif
@@ -81,6 +81,10 @@ static int audio_dry_count, audio_queue_now; /* for the measurements */
 static u64 upload_ticks; /* time spent handing the picture to the GPU, this frame */
 
 /* ---------- Input and state ---------- */
+/* Tilt cartridges (MBC7): see the Tilt section */
+static bool tilt_game;
+static int  tilt_level_x, tilt_level_y, tilt_level_frames = -1;
+static int  tilt_raw_x, tilt_raw_y;
 static u32 pad_mask;
 static bool quit_requested;
 static int  fps_frames;
@@ -800,6 +804,8 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
             audio_dry_count, audio_queue_now);
       wait_sum = wait_max = 0;
       late_count = 0;
+      if (tilt_game)
+         dlog("tilt: raw x %d, y %d (level %d, %d)", tilt_raw_x, tilt_raw_y, tilt_level_x, tilt_level_y);
       stutters_logged_this_second = 0;
       memset(&diag, 0, sizeof(diag));
       audio_dry_count = 0;
@@ -1056,6 +1062,55 @@ static void draw_frame(bool paused)
    C3D_FrameEnd(0);
 }
 
+/* ---------- Tilt (MBC7 cartridges: Kirby Tilt 'n' Tumble) (0.1.8) ---------- */
+/* The cartridge itself has an accelerometer; the 3DS has one too. Our patch
+ * to Gambatte (runner/core-patches/mbc7.patch) adds the MBC7 chip; here the
+ * 3DS reading is handed to it each frame with gambatte_set_tilt().
+ * Reading and scale follow mGBA's 3DS port, which plays this game: it reads
+ * the accelerometer from HID shared memory (word 0x48) and the cartridge
+ * value is 0x81D0 - reading / 8, for both axes (platform/3ds/main.c
+ * _readTiltX/Y, gb/mbc/mbc.c _GBMBC7Read).
+ * Level = how the 3DS is held when the game starts (most people hold it
+ * tilted towards them, which would otherwise roll Kirby forward). L or R
+ * sets the current position as level again; in tilt games L/R don't cycle
+ * the picture filter. */
+extern void gambatte_set_tilt(unsigned x, unsigned y);
+
+static void tilt_read(int *x, int *y)
+{
+   accelVector a = *(accelVector*)&hidSharedMem[0x48];
+   *x = a.x;
+   *y = a.y;
+}
+
+static void tilt_start(void)
+{
+   if (!tilt_game)
+      return;
+   HIDUSER_EnableAccelerometer();
+   tilt_level_frames = 0; /* the sensor needs a moment: level is taken a bit later */
+}
+
+static void tilt_set_level(void)
+{
+   tilt_read(&tilt_level_x, &tilt_level_y);
+   dlog("tilt: level set at raw x %d, y %d", tilt_level_x, tilt_level_y);
+}
+
+static void tilt_update(void)
+{
+   if (!tilt_game)
+      return;
+   tilt_read(&tilt_raw_x, &tilt_raw_y);
+   if (tilt_level_frames >= 0 && ++tilt_level_frames == 20)
+   {
+      tilt_set_level();
+      tilt_level_frames = -1;
+   }
+   gambatte_set_tilt(0x81D0 - (tilt_raw_x - tilt_level_x) / 8,
+                     0x81D0 - (tilt_raw_y - tilt_level_y) / 8);
+}
+
 /* ---------- Input ---------- */
 static u32 read_pad(u32 held)
 {
@@ -1229,6 +1284,12 @@ int main(void)
       fail("The emulator couldn't start this game");
       goto out;
    }
+   tilt_game = rom_len > 0x147 && ((u8*)rom)[0x147] == 0x22;
+   if (tilt_game)
+   {
+      dlog("tilt cartridge (MBC7): accelerometer on");
+      tilt_start();
+   }
    {
       struct retro_system_info si;
       struct retro_system_av_info av;
@@ -1286,8 +1347,11 @@ int main(void)
          frame_events |= EV_TOUCH;
       if (slide > 0.0f && slide < 1.0f)
          frame_events |= EV_SLIDE;
-      /* The Game Boy has no L or R: free to cycle the picture filter */
-      if (!paused && (hidKeysDown() & (KEY_L | KEY_R)))
+      /* The Game Boy has no L or R: free to cycle the picture filter,
+       * or in tilt games, to set the level */
+      if (!paused && tilt_game && (hidKeysDown() & (KEY_L | KEY_R)))
+         tilt_set_level();
+      else if (!paused && (hidKeysDown() & (KEY_L | KEY_R)))
       {
          filter_step(hidKeysDown() & KEY_R ? 1 : -1);
          dlog("filter: %s", filter_names[filter_mode]);
@@ -1301,6 +1365,7 @@ int main(void)
       if (!paused)
       {
          pad_mask = read_pad(held);
+         tilt_update();
          retro_run();
       }
       t_core = svcGetSystemTick();
@@ -1350,6 +1415,8 @@ int main(void)
    if (!quit_requested)
       dlog("closed from the HOME menu or power button");
 
+   if (tilt_game)
+      HIDUSER_DisableAccelerometer();
    io_stop(); /* finishes anything still being written */
    log_flush();
    saves_write(true);

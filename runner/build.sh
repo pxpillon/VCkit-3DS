@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.1.7}"
+VERSION="${VERSION:-0.1.8}"
 # Optimisation level for the Gambatte core. Its Makefile uses O2 for the 3DS;
 # 0.1.6 tries O3 to see if it lowers the ~18 ms busy-scene frames on the o3ds.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -21,6 +21,11 @@ if [ ! -d "$WORK/gb" ]; then
   git -C "$WORK/gb" fetch -q --depth 1 https://github.com/libretro/gambatte-libretro "$GB_REV"
   git -C "$WORK/gb" checkout -q FETCH_HEAD
 fi
+# Back to the pinned source, then VCkit's patches (runner/core-patches/):
+# mbc7.patch adds the MBC7 tilt cartridge (Kirby Tilt 'n' Tumble)
+git -C "$WORK/gb" reset -q --hard
+rm -f "$WORK/gb/libgambatte/src/mem/mbc7.h"
+for p in "$HERE"/core-patches/*.patch; do git -C "$WORK/gb" apply "$p"; done
 sed -i "s/-O[0-9s] -DNDEBUG/-$CORE_OPT -DNDEBUG/" "$WORK/gb/Makefile.libretro"
 docker run --rm -v "$WORK/gb":/src -w /src devkitpro/devkitarm:latest \
   sh -c "make -f Makefile.libretro platform=ctr clean >/dev/null && make -f Makefile.libretro platform=ctr -j$(nproc)"

@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.7)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.8)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -513,6 +513,21 @@ inside stays MIT.
   `build.sh` now sets `CORE_OPT` (default `O3`) and the log says which was used, so the busy-scene
   frame time can be compared with the 0.1.4 log. `-O3` isn't always faster on the ARM11 (it makes more
   code, and the CPU's instruction cache is small), so this is measured, not assumed.
+- **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
+  256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
+  `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:
+  `mem/mbc7.h` (`Mbc7Chip`, ported from SameBoy's working `read_mbc7_ram`/`write_mbc7_ram`, MIT,
+  Lior Halphon), an `Mbc7` bank controller in `cartridge.cpp` (ROM bank as written; RAM enables 0x0A
+  and 0x40; the 0xA000 area always routed to the chip, the way Gambatte already routes the MBC3 clock
+  and HuC3), the EEPROM as the save memory (`savedata_ptr`, so `.srm` is 256 bytes, laid out as SameBoy
+  stores it), and `gambatte_set_tilt(x, y)` for the host. Not in save states yet. Checked on the PC with a
+  small test of the EEPROM protocol (write enable, write a word, read it back) and the tilt latch.
+  The runner sees cartridge type 0x22 in the ROM header, switches the 3DS accelerometer on, and each
+  frame passes `0x81D0 - (reading - level) / 8` per axis. Reading the sensor (HID shared memory word
+  0x48) and the `/ 8` scale are mGBA's 3DS port's, which plays this game. Level = how the 3DS is held
+  shortly after the game starts (people hold it tilted towards them); **L or R** sets the current
+  position as level again (in tilt games L/R don't switch the filter). The log shows the raw reading
+  once a second, to check the axes on hardware.
 - **Saves:** RetroArch's format and folder: `sdmc:/retroarch/cores/savefiles/Gambatte/<rom>.srm`, and
   `<rom>.rtc` for games with a clock (RetroArch keeps the clock in its own file too). Saves from the
   RetroArch test builds carry over; tablet sync stays the same. Written about every 10 seconds if the

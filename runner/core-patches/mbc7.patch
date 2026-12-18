@@ -1,0 +1,371 @@
+diff --git a/libgambatte/src/gambatte-memory.cpp b/libgambatte/src/gambatte-memory.cpp
+index 60dde8d..94f5eb0 100644
+--- a/libgambatte/src/gambatte-memory.cpp
++++ b/libgambatte/src/gambatte-memory.cpp
+@@ -567,6 +567,7 @@ void Memory::updateOamDma(unsigned long const cc) {
+ 
+ 			if (oamDmaSrc) ioamhram_[oamDmaPos_] = oamDmaSrc[oamDmaPos_];
+ 			else if (cart_.isHuC3()) ioamhram_[oamDmaPos_] = cart_.HuC3Read(oamDmaPos_, cc);
++			else if (cart_.isMbc7()) ioamhram_[oamDmaPos_] = 0xFF;
+ 			else ioamhram_[oamDmaPos_] = cart_.rtcRead();
+ 
+ 		} else if (oamDmaPos_ == 0xA0) {
+@@ -750,6 +751,9 @@ unsigned Memory::nontrivial_read(unsigned const p, unsigned long const cc) {
+ 			if (cart_.isHuC3())
+ 				return cart_.HuC3Read(p, cc);
+ 
++			if (cart_.isMbc7())
++				return cart_.mbc7Read(p);
++
+ 			return cart_.rtcRead();
+ 		}
+ 
+@@ -1276,6 +1280,8 @@ void Memory::nontrivial_write(unsigned const p, unsigned const data, unsigned lo
+ 				cart_.wsrambankptr()[p] = data;
+ 			else if (cart_.isHuC3())
+ 				cart_.HuC3Write(p, data);
++			else if (cart_.isMbc7())
++				cart_.mbc7Write(p, data);
+ 			else
+ 				cart_.rtcWrite(data);
+ 		} else
+diff --git a/libgambatte/src/mem/cartridge.cpp b/libgambatte/src/mem/cartridge.cpp
+index 29717b5..5ca27c8 100644
+--- a/libgambatte/src/mem/cartridge.cpp
++++ b/libgambatte/src/mem/cartridge.cpp
+@@ -660,6 +660,36 @@ namespace gambatte
+          setRombank();
+       }
+    };
++   /* MBC7 (VCkit): ROM banking like SameBoy's (the bank number as written)
++    * and two RAM enables; the 0xA000 area always goes to the chip (RTC_EN
++    * routes reads and writes past the RAM pointers, as for the MBC3 clock
++    * and HuC3). Save states don't include the chip yet. */
++   class Mbc7 : public DefaultMbc {
++      MemPtrs &memptrs_;
++      Mbc7Chip *const chip_;
++      unsigned char rombank_;
++      void setRombank() const { memptrs_.setRombank(rombank_ & (rombanks(memptrs_) - 1)); }
++      public:
++      Mbc7(MemPtrs &memptrs, Mbc7Chip *chip) : memptrs_(memptrs), chip_(chip), rombank_(1)
++      {
++         memptrs_.setRambank(MemPtrs::READ_EN | MemPtrs::WRITE_EN | MemPtrs::RTC_EN, 0);
++         setRombank();
++      }
++      virtual void romWrite(unsigned const p, unsigned const data) {
++         switch (p >> 12 & 0xF) {
++            case 0x0: case 0x1: chip_->setRamEnable(data == 0x0A); break;
++            case 0x2: case 0x3: rombank_ = data; setRombank(); break;
++            case 0x4: case 0x5: chip_->setSecondaryEnable(data == 0x40); break;
++            default: break;
++         }
++      }
++      virtual void saveState(SaveState::Mem &ss) const { ss.rombank = rombank_; }
++      virtual void loadState(const SaveState::Mem &ss) {
++         rombank_ = ss.rombank;
++         memptrs_.setRambank(MemPtrs::READ_EN | MemPtrs::WRITE_EN | MemPtrs::RTC_EN, 0);
++         setRombank();
++      }
++   };
+    class Mbc5 : public DefaultMbc {
+       MemPtrs &memptrs;
+       unsigned short rombank;
+@@ -850,7 +880,7 @@ namespace gambatte
+       unsigned rambanks = 1;
+       unsigned rombanks = 2;
+       bool cgb = false;
+-      enum Cartridgetype { PLAIN, MBC1, MBC2, MBC3, MBC5, HUC1, HUC3, SACHEN_MMC1 } type = PLAIN;
++      enum Cartridgetype { PLAIN, MBC1, MBC2, MBC3, MBC5, HUC1, HUC3, SACHEN_MMC1, MBC7 } type = PLAIN;
+       bool rumble = false;
+ 
+       isSachen_ = detectSachenMmc1(romdata, romsize);
+@@ -907,7 +937,7 @@ namespace gambatte
+             case 0x1D: gambatte_log(RETRO_LOG_INFO, "MBC5+RUMBLE+RAM ROM loaded.\n"); type = MBC5; rumble = true; break;
+             case 0x1E: gambatte_log(RETRO_LOG_INFO, "MBC5+RUMBLE+RAM+BATTERY ROM loaded.\n"); type = MBC5; rumble = true; break;
+             case 0x20: gambatte_log(RETRO_LOG_INFO, "MBC6 ROM not supported.\n"); return -1;
+-            case 0x22: gambatte_log(RETRO_LOG_INFO, "MBC7 ROM not supported.\n"); return -1;
++            case 0x22: gambatte_log(RETRO_LOG_INFO, "MBC7 ROM+ACCELEROMETER+EEPROM loaded.\n"); type = MBC7; break;
+ 	     case 0xEA: type = MBC1; break; // Hack to accept 0xEA as a MBC1 (Sonic 3D Blast 5)
+             case 0xFC: gambatte_log(RETRO_LOG_INFO, "Pocket Camera ROM not supported.\n"); return -1;
+             case 0xFD: gambatte_log(RETRO_LOG_INFO, "Bandai TAMA5 ROM not supported.\n"); return -1;
+@@ -942,6 +972,9 @@ namespace gambatte
+           * useless save memory. */
+          if (type == SACHEN_MMC1)
+             rambanks = 0;
++         /* MBC7's save memory is its EEPROM (Mbc7Chip), not RAM banks */
++         if (type == MBC7)
++            rambanks = 0;
+ 
+          switch(forceModel){
+             case 1://FORCE_DMG
+@@ -971,6 +1004,7 @@ namespace gambatte
+       memptrs_.reset(rombanks, rambanks, cgb ? 8 : 2);
+       rtc_.set(false, 0);
+       huc3_.set(false);
++      mbc7_.set(false);
+ 
+       memcpy(memptrs_.romdata(), romdata, ((romsize / 0x4000) * 0x4000ul) * sizeof(unsigned char));
+       std::memset(memptrs_.romdata() + (romsize / 0x4000) * 0x4000ul, 0xFF, (rombanks - romsize / 0x4000) * 0x4000ul);
+@@ -1018,6 +1052,10 @@ namespace gambatte
+          case SACHEN_MMC1:
+             mbc.reset(new Mbc1Sachen(memptrs_));
+             break;
++         case MBC7:
++            mbc7_.set(true);
++            mbc.reset(new Mbc7(memptrs_, &mbc7_));
++            break;
+       }
+ 
+       return 0;
+@@ -1183,3 +1221,12 @@ namespace gambatte
+ 
+ }
+ 
++
++/* VCkit: the host passes the tilt reading for MBC7 cartridges (0x81D0 =
++ * level), and asks whether the loaded game has one (to switch the
++ * accelerometer on only then). */
++extern "C" void gambatte_set_tilt(unsigned x, unsigned y)
++{
++   gambatte::Mbc7Chip::tiltX() = x & 0xFFFF;
++   gambatte::Mbc7Chip::tiltY() = y & 0xFFFF;
++}
+diff --git a/libgambatte/src/mem/cartridge.h b/libgambatte/src/mem/cartridge.h
+index 528b271..02ead4d 100644
+--- a/libgambatte/src/mem/cartridge.h
++++ b/libgambatte/src/mem/cartridge.h
+@@ -22,6 +22,7 @@
+ #include "memptrs.h"
+ #include "rtc.h"
+ #include "huc3.h"
++#include "mbc7.h"
+ #include "savestate.h"
+ #include <memory>
+ #include <string>
+@@ -150,6 +151,10 @@ namespace gambatte
+          void clearCheats();
+ 
+          bool isHuC3() const { return huc3_.isHuC3(); }
++         /* MBC7 (tilt + EEPROM), added for VCkit: see mbc7.h */
++         bool isMbc7() const { return mbc7_.active(); }
++         unsigned char mbc7Read(unsigned p) const { return mbc7_.read(p); }
++         void mbc7Write(unsigned p, unsigned data) { mbc7_.write(p, data); }
+          unsigned char HuC3Read(unsigned p, unsigned long const cc) { return huc3_.read(p, cc); }
+          void HuC3Write(unsigned p, unsigned data) { huc3_.write(p, data); }
+ 
+@@ -205,6 +210,7 @@ namespace gambatte
+          MemPtrs memptrs_;
+          Rtc rtc_;
+          HuC3Chip huc3_;
++         Mbc7Chip mbc7_;
+          /* True only when the loaded ROM was identified as a Sachen
+           * MMC1 unlicensed cart via the scrambled-logo checksum check
+           * in loadROM. Used to route bootloader/VRAM hooks. */
+diff --git a/libgambatte/src/mem/cartridge_libretro.cpp b/libgambatte/src/mem/cartridge_libretro.cpp
+index 82075a5..12076cf 100644
+--- a/libgambatte/src/mem/cartridge_libretro.cpp
++++ b/libgambatte/src/mem/cartridge_libretro.cpp
+@@ -48,6 +48,8 @@ namespace gambatte
+        * we never hand the frontend a bogus save pointer. */
+       if (isSachen_)
+          return 0;
++      if (mbc7_.active())
++         return mbc7_.eeprom();
+       // Check ROM header for battery.
+       if (hasBattery(memptrs_.romdata()[0x147]))
+          return memptrs_.rambankdata();
+@@ -58,6 +60,8 @@ namespace gambatte
+    {
+       if (isSachen_)
+          return 0;
++      if (mbc7_.active())
++         return mbc7_.eepromSize();
+       if (hasBattery(memptrs_.romdata()[0x147]))
+          return memptrs_.rambankdataend() - memptrs_.rambankdata();
+       return 0;
+diff --git a/libgambatte/src/mem/mbc7.h b/libgambatte/src/mem/mbc7.h
+new file mode 100644
+index 0000000..2705862
+--- /dev/null
++++ b/libgambatte/src/mem/mbc7.h
+@@ -0,0 +1,180 @@
++/* MBC7: the cartridge chip of Kirby Tilt 'n' Tumble (and Command Master,
++ * Koro Koro Kirby): an accelerometer plus a 93LC56 serial EEPROM (256 bytes)
++ * as the save memory. Added for VCkit, following SameBoy's working
++ * implementation (Core/memory.c, read_mbc7_ram / write_mbc7_ram),
++ * Copyright (c) 2015-2026 Lior Halphon, Expat (MIT) licence.
++ *
++ * Registers at 0xA000-0xAFFF, chosen by address bits 4-7:
++ *   0x00: write 0x55 to reset the tilt latch (both read 0x8000)
++ *   0x10: write 0xAA to take a tilt reading into the latch
++ *   0x20/0x30: tilt X low/high, 0x40/0x50: tilt Y low/high, 0x60: 0
++ *   0x80: EEPROM pins: bit 7 CS, bit 6 CLK, bit 1 DI (in), bit 0 DO (out)
++ * Only readable/writable when both RAM enables are set (0x0A to
++ * 0x0000-0x1FFF and 0x40 to 0x4000-0x5FFF). Centre of the tilt range is
++ * 0x81D0; the host sets the values with gambatte_set_tilt(). */
++#ifndef GAMBATTE_MBC7_H
++#define GAMBATTE_MBC7_H
++
++#include <cstring>
++
++namespace gambatte
++{
++   class Mbc7Chip
++   {
++      public:
++         Mbc7Chip() { set(false); }
++
++         void set(bool on)
++         {
++            active_ = on;
++            ramEnable_ = secondaryEnable_ = false;
++            xLatch_ = yLatch_ = 0x8000;
++            readBits_ = 0xFFFF;
++            eepromDo_ = true;
++            eepromDi_ = eepromClk_ = eepromCs_ = writeEnabled_ = false;
++            command_ = 0;
++            argBitsLeft_ = 0;
++            std::memset(eeprom_, 0xFF, sizeof(eeprom_));
++         }
++         bool active() const { return active_; }
++         void setRamEnable(bool e) { ramEnable_ = e; }
++         void setSecondaryEnable(bool e) { secondaryEnable_ = e; }
++         unsigned char *eeprom() { return eeprom_; }
++         unsigned eepromSize() const { return sizeof(eeprom_); }
++
++         static unsigned &tiltX() { static unsigned x = 0x81D0; return x; }
++         static unsigned &tiltY() { static unsigned y = 0x81D0; return y; }
++
++         unsigned char read(unsigned addr) const
++         {
++            if (!ramEnable_ || !secondaryEnable_ || addr >= 0xB000)
++               return 0xFF;
++            switch ((addr >> 4) & 0xF)
++            {
++               case 2: return xLatch_ & 0xFF;
++               case 3: return xLatch_ >> 8;
++               case 4: return yLatch_ & 0xFF;
++               case 5: return yLatch_ >> 8;
++               case 6: return 0;
++               case 8: return (eepromDo_ ? 1 : 0) | (eepromDi_ ? 2 : 0)
++                         | (eepromClk_ ? 0x40 : 0) | (eepromCs_ ? 0x80 : 0);
++            }
++            return 0xFF;
++         }
++
++         void write(unsigned addr, unsigned value)
++         {
++            if (!ramEnable_ || !secondaryEnable_ || addr >= 0xB000)
++               return;
++            switch ((addr >> 4) & 0xF)
++            {
++               case 0:
++                  if (value == 0x55)
++                     xLatch_ = yLatch_ = 0x8000;
++                  break;
++               case 1:
++                  if (value == 0xAA)
++                  {
++                     xLatch_ = tiltX();
++                     yLatch_ = tiltY();
++                  }
++                  break;
++               case 8:
++                  eepromCs_ = value & 0x80;
++                  eepromDi_ = value & 2;
++                  if (eepromCs_ && !eepromClk_ && (value & 0x40))
++                     clock();
++                  eepromClk_ = value & 0x40;
++                  break;
++            }
++         }
++
++      private:
++         /* The EEPROM is 128 16-bit words, little-endian in the save file,
++          * as SameBoy stores it */
++         unsigned word(unsigned i) const { return eeprom_[i * 2] | eeprom_[i * 2 + 1] << 8; }
++         void setWord(unsigned i, unsigned v) { eeprom_[i * 2] = v & 0xFF; eeprom_[i * 2 + 1] = v >> 8 & 0xFF; }
++
++         void clock()
++         {
++            eepromDo_ = readBits_ >> 15 & 1;
++            readBits_ = (readBits_ << 1 | 1) & 0xFFFF;
++            if (argBitsLeft_ == 0)
++            {
++               command_ = ((command_ << 1) | (eepromDi_ ? 1 : 0)) & 0x7FF;
++               if (command_ & 0x400)
++               {
++                  switch ((command_ >> 6) & 0xF)
++                  {
++                     case 0x8: case 0x9: case 0xA: case 0xB: /* READ */
++                        readBits_ = word(command_ & 0x7F);
++                        command_ = 0;
++                        break;
++                     case 0x3: /* EWEN: write enable */
++                        writeEnabled_ = true;
++                        command_ = 0;
++                        break;
++                     case 0x0: /* EWDS: write disable */
++                        writeEnabled_ = false;
++                        command_ = 0;
++                        break;
++                     case 0x4: case 0x5: case 0x6: case 0x7: /* WRITE: 16 data bits follow */
++                        if (writeEnabled_)
++                           setWord(command_ & 0x7F, 0);
++                        argBitsLeft_ = 16;
++                        break;
++                     case 0xC: case 0xD: case 0xE: case 0xF: /* ERASE */
++                        if (writeEnabled_)
++                        {
++                           setWord(command_ & 0x7F, 0xFFFF);
++                           readBits_ = 0x3FFF;
++                        }
++                        command_ = 0;
++                        break;
++                     case 0x2: /* ERAL: erase all */
++                        if (writeEnabled_)
++                        {
++                           std::memset(eeprom_, 0xFF, sizeof(eeprom_));
++                           readBits_ = 0xFF;
++                        }
++                        command_ = 0;
++                        break;
++                     case 0x1: /* WRAL: write all, 16 data bits follow */
++                        if (writeEnabled_)
++                           std::memset(eeprom_, 0, sizeof(eeprom_));
++                        argBitsLeft_ = 16;
++                        break;
++                  }
++               }
++            }
++            else
++            {
++               /* Shifting in the data bits of a WRITE or WRAL */
++               argBitsLeft_--;
++               eepromDo_ = true;
++               if (eepromDi_ && writeEnabled_)
++               {
++                  unsigned bit = 1u << argBitsLeft_;
++                  if (command_ & 0x100)
++                     setWord(command_ & 0x7F, word(command_ & 0x7F) | bit);
++                  else
++                     for (unsigned i = 0; i < 0x7F; i++) /* as in SameBoy */
++                        setWord(i, word(i) | bit);
++               }
++               if (argBitsLeft_ == 0)
++               {
++                  command_ = 0;
++                  readBits_ = 0x3FFF; /* SameBoy: "emulate some time to settle" */
++               }
++            }
++         }
++
++         bool active_, ramEnable_, secondaryEnable_;
++         unsigned xLatch_, yLatch_, readBits_;
++         bool eepromDo_, eepromDi_, eepromClk_, eepromCs_, writeEnabled_;
++         unsigned command_, argBitsLeft_;
++         unsigned char eeprom_[256];
++   };
++}
++
++#endif

@@ -47,9 +47,12 @@ In-game saves stay where they are now, so tablet sync still finds them.
 
 - **Tap the bottom screen: opens the menu**, whichever screen the game is on (only the bottom
   screen is a touchscreen, so "tap the free screen" can't work when the game is on the bottom).
-- **Hold the bottom screen about 1 second: swaps the game between screens.** No buttons, so it never
-  clashes with a game. Each game's settings can add a button combo for it as well.
-- Considered and dropped: L + R / L + Down (game buttons), the Circle Pad (Snes9x uses it as the
+- **Swipe on the bottom screen: moves the game.** Swipe up = game to the top screen, swipe down =
+  game to the bottom screen. Told apart from a tap by how far the touch moves. No buttons, so it
+  never clashes with a game. Each game's settings can add a button combo for it as well.
+- **Every emulator VCkit ships can show its game on either screen.** Where an emulator can't
+  (RetroArch could not before 1.0.10), VCkit's build of it adds it, as `ctr_gfx.c` does for RetroArch.
+- Considered and dropped: hold to swap (swipe is quicker and says where the game goes), L + R / L + Down (game buttons), the Circle Pad (Snes9x uses it as the
   D-pad by default).
 
 ## Open questions

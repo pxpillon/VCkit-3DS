@@ -140,7 +140,8 @@ The 3DS applies them only when the stamp differs from the one it last applied.
 | `core/saves.dart` | Finds RetroArch saves for a game, checks their size, and makes the save stamp. |
 | `core/library.dart` | Built CIAs: `<id>.cia` + `<id>.json` (details) + `<id>.png` (icon), in the app's own folder. |
 | `core/sender.dart` | The little web server FBI downloads from, and "push to FBI". |
-| `core/link.dart` | Talks to VCkit Link: finds the 3DS, reads its game list, decodes icons. |
+| `core/link.dart` | Talks to VCkit Link: finds the 3DS, reads its game list, decodes icons, reads and writes saves. |
+| `core/save_sync.dart` | Save sync: compares the two copies, remembers the last sync, keeps the history, copies. |
 | `ui/*.dart` | The screens. |
 
 ### Building a CIA (`CiaBuilder.build`)
@@ -203,6 +204,13 @@ The 3DS applies them only when the stamp differs from the one it last applied.
 | `GET /info` | `{"app":"VCkit Link","api":1}`. Used to check it's really VCkit Link. |
 | `GET /titles` | Every installed SD app: ID, version, product code, name, long name, publisher. |
 | `GET /smdh/<16-hex title id>` | That title's raw SMDH (names + icons). The tablet decodes the 48×48 icon. |
+| `GET /save/stat?name=N` | For `snes9x_3ds/saves/N.srm`: exists, size, date, CRC32. (API 2+) |
+| `GET /save?name=N` | That save's bytes. |
+| `PUT /save?name=N` | Replace it. Same safe swap as the save import: temp file, old save → `.bak`, auto-resume state → `.bak`, then rename. |
+
+`/info` also reports the 3DS clock (`time`), which has no time zone. The tablet compares it with its
+own clock, rounded to 15 minutes, to show 3DS save dates in real time. Save names may only be plain
+file names (no `/`, `\` or `..`), so the tablet can't reach other files.
 
 ### How it reads installed games
 
@@ -227,6 +235,30 @@ The 3DS applies them only when the stamp differs from the one it last applied.
   served as `vckit-link-<version>.cia`, so a new version is always a new download. My 3DS also says
   when Link on the 3DS is out of date.
 - **`SO_REUSEADDR`:** lets Link reopen its port right after a restart.
+
+## 4. Save sync (VCkit games ↔ RetroArch on the tablet)
+
+**Why not just compare dates:** if you play on the tablet *and* on the 3DS, the tablet save is newer,
+but copying it over would wipe the 3DS progress. So, like Syncthing and Dropbox, the app remembers the
+save's checksum after every sync (the "base", in `save_sync/state.json`) and compares both sides with it:
+
+| Compared with the last sync | Shown as |
+|---|---|
+| Both copies identical | **Same** |
+| Only the tablet changed | Tablet **Newer**, 3DS **Older**; "Copy to 3DS" is highlighted |
+| Only the 3DS changed | 3DS **Newer**, tablet **Older**; "Copy to tablet" is highlighted |
+| Both changed, or both had saves before the first sync | **Both have progress** (red). Copying asks first and says what will be lost |
+
+Safety rules:
+- Nothing syncs by itself; every copy is a tap.
+- Before any save is replaced, on either side, the old copy goes into the tablet's history
+  (`save_sync/history/<unique id>/<date>__<3ds|tablet>.srm`, last 30 per game). "History" puts any of them back.
+- The 3DS also keeps its own `.bak` of the save it replaces.
+- After copying to the 3DS, the app checks the 3DS's CRC matches what it sent.
+
+Where the tablet save is: the newest match from the save finder (see above). If there is none, the
+app uses `RetroArch/saves/<the file RetroArch opens>.srm`. A game can't be running on the 3DS while
+VCkit Link is open (the 3DS runs one app at a time), but RetroArch should be closed on the tablet.
 
 ## Building everything
 

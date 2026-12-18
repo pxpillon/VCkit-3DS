@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'core/builder.dart';
 import 'core/library.dart';
 import 'core/roms.dart';
+import 'core/save_sync.dart';
 import 'core/sender.dart';
 
 /// Everything the screens share: settings, found games, built CIAs, the web server.
@@ -21,6 +22,8 @@ class AppState extends ChangeNotifier {
   final library = CiaLibrary();
   late final builder = CiaBuilder(library);
   final server = CiaServer();
+  final saveStore = SaveSyncStore();
+  late final saveSync = SaveSync(saveStore);
   late Directory importsDir;
 
   String? romFolder;
@@ -34,6 +37,7 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     prefs = await SharedPreferences.getInstance();
     await library.init();
+    await saveStore.init();
     importsDir = Directory('${(await getApplicationDocumentsDirectory()).path}/imports');
     await importsDir.create(recursive: true);
     await _unpackLink();
@@ -115,6 +119,14 @@ class AppState extends ChangeNotifier {
       return '"${f.name}" isn\'t a supported game (SNES .sfc/.smc, or a .zip with one inside).';
     }
     await rescan();
+    return null;
+  }
+
+  /// The game in the ROM list that a built CIA came from, if it's still there.
+  RomEntry? romFor(BuiltCia c) {
+    for (final g in games) {
+      if (g.romFileName == c.romName) return g;
+    }
     return null;
   }
 

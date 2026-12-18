@@ -6,6 +6,7 @@ import 'package:vckit/core/builder.dart';
 import 'package:vckit/core/library.dart';
 import 'package:vckit/core/link.dart';
 import 'package:vckit/core/roms.dart';
+import 'package:vckit/core/save_sync.dart';
 import 'package:vckit/core/start_settings.dart';
 
 void main() {
@@ -81,5 +82,25 @@ void main() {
     expect(t.versionText, 'v1.1.3');
     expect(titleVersion(CiaBuilder.versionFor(19)), t.version);
     expect(InstalledTitle.fromJson({'id': '000400000F7C1000', 'product': 'CTR-P-VLNK'}).isVckit, isFalse);
+  });
+
+  test('Save sync: newer, older, same and conflicts', () {
+    expect(classify(), SyncStatus.none);
+    expect(classify(tablet: 1), SyncStatus.onlyTablet);
+    expect(classify(threeDs: 1), SyncStatus.only3ds);
+    expect(classify(threeDs: 5, tablet: 5, base: 1), SyncStatus.same);
+    expect(classify(threeDs: 1, tablet: 2, base: 1), SyncStatus.tabletNewer); // only the tablet moved on
+    expect(classify(threeDs: 2, tablet: 1, base: 1), SyncStatus.threeDsNewer);
+    expect(classify(threeDs: 2, tablet: 3, base: 1), SyncStatus.conflict); // both moved on
+    expect(classify(threeDs: 2, tablet: 3), SyncStatus.conflict); // never synced, both have saves
+  });
+
+  test('3DS save dates: time zone offset, unknown dates', () {
+    final real = DateTime.utc(2026, 12, 18, 16, 12);
+    // a 3DS set to UTC-5 reports local time as if it were UTC
+    final st = SaveStat.fromJson({'exists': true, 'mtime': real.subtract(const Duration(hours: 5)).millisecondsSinceEpoch ~/ 1000},
+        const Duration(hours: -5));
+    expect(st.modified!.toUtc(), real);
+    expect(SaveStat.fromJson({'exists': true, 'mtime': 946684800}, Duration.zero).modified, isNull);
   });
 }

@@ -6,6 +6,7 @@ import '../app_state.dart';
 import '../core/builder.dart';
 import '../core/library.dart';
 import '../core/link.dart';
+import 'saves_page.dart';
 import 'send_page.dart';
 
 /// Shows what's installed on the 3DS, via VCkit Link running there.
@@ -158,7 +159,17 @@ class _My3dsPageState extends State<My3dsPage> {
                     label: const Text('Find my 3DS'),
                   ),
                   OutlinedButton(onPressed: busy ? null : _typeIp, child: const Text('Type address')),
+                  if (link != null && link!.hasSaves)
+                    FilledButton.tonalIcon(
+                      onPressed: () => Navigator.push(context,
+                          MaterialPageRoute(builder: (_) => SavesPage(link: link!, titles: titles ?? []))),
+                      icon: const Icon(Icons.sync),
+                      label: const Text('Sync saves'),
+                    ),
                 ]),
+                if (link != null && !link!.hasSaves)
+                  const Padding(padding: EdgeInsets.only(top: 8),
+                      child: Text('Update VCkit Link to sync saves.', style: TextStyle(color: Colors.deepOrange))),
                 if (link == null || linkOutdated) ...[
                   const SizedBox(height: 12),
                   Text(

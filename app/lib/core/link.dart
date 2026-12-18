@@ -73,6 +73,25 @@ class InstalledTitle {
   String get versionText => 'v${version >> 10}.${(version >> 4) & 63}.${version & 15}';
 }
 
+/// A save file on the 3DS (snes9x_3ds/saves/NAME.srm).
+class SaveStat {
+  SaveStat({required this.exists, this.size = 0, this.modified, this.crc});
+
+  factory SaveStat.fromJson(Map<String, dynamic> j, Duration clockOffset) {
+    final m = j['mtime'] as int?;
+    // Before 2010 means the 3DS didn't give a real date.
+    final modified = m == null || m < 1262304000
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(m * 1000, isUtc: true).subtract(clockOffset).toLocal();
+    return SaveStat(exists: j['exists'] == true, size: j['size'] as int? ?? 0, modified: modified, crc: j['crc'] as int?);
+  }
+
+  final bool exists;
+  final int size;
+  final DateTime? modified;
+  final int? crc;
+}
+
 /// Title version as the 3DS stores it, from (major, minor, micro).
 int titleVersion((int, int, int) v) => (v.$1 << 10) | (v.$2 << 4) | v.$3;
 
@@ -81,10 +100,18 @@ class LinkClient {
   final String ip;
   final int port;
 
-  Future<Uint8List> _get(String path, {Duration timeout = const Duration(seconds: 20)}) async {
+  Future<Uint8List> _get(String path, {Map<String, String>? query, Duration timeout = const Duration(seconds: 20)}) =>
+      _request('GET', path, query: query, timeout: timeout);
+
+  Future<Uint8List> _request(String method, String path,
+      {Map<String, String>? query, Uint8List? body, Duration timeout = const Duration(seconds: 20)}) async {
     final http = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
-      final req = await http.get(ip, port, path);
+      final req = await http.openUrl(method, Uri(scheme: 'http', host: ip, port: port, path: path, queryParameters: query));
+      if (body != null) {
+        req.contentLength = body.length;
+        req.add(body);
+      }
       final res = await req.close().timeout(timeout);
       final bytes = await res.fold<BytesBuilder>(BytesBuilder(), (b, d) => b..add(d)).timeout(timeout);
       if (res.statusCode != 200) throw HttpException('3DS answered ${res.statusCode} for $path');
@@ -94,13 +121,40 @@ class LinkClient {
     }
   }
 
+  /// VCkit Link's API version (1 = game list only, 2 = saves too).
+  int api = 0;
+
+  /// The 3DS clock has no time zone: its "now" minus the real now, rounded to 15 minutes.
+  Duration clockOffset = Duration.zero;
+
   Future<bool> ping() async {
     try {
       final j = jsonDecode(utf8.decode(await _get('/info', timeout: const Duration(seconds: 4))));
-      return j is Map && j['app'] == 'VCkit Link';
+      if (j is! Map || j['app'] != 'VCkit Link') return false;
+      api = j['api'] as int? ?? 1;
+      final t = j['time'] as int?;
+      if (t != null) {
+        final diff = t - DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        clockOffset = Duration(seconds: (diff / 900).round() * 900);
+      }
+      return true;
     } catch (_) {
       return false;
     }
+  }
+
+  bool get hasSaves => api >= 2;
+
+  Future<SaveStat> saveStat(String name) async {
+    final j = jsonDecode(utf8.decode(await _get('/save/stat', query: {'name': name})));
+    return SaveStat.fromJson(j as Map<String, dynamic>, clockOffset);
+  }
+
+  Future<Uint8List> getSave(String name) => _get('/save', query: {'name': name});
+
+  Future<SaveStat> putSave(String name, Uint8List bytes) async {
+    final j = jsonDecode(utf8.decode(await _request('PUT', '/save', query: {'name': name}, body: bytes)));
+    return SaveStat.fromJson(j as Map<String, dynamic>, clockOffset);
   }
 
   Future<List<InstalledTitle>> titles() async {

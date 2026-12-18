@@ -5,6 +5,10 @@
 //   GET /info              {"app":"VCkit Link","api":1}
 //   GET /titles            installed SD titles: id, version, product code, names (from their SMDH)
 //   GET /smdh/<16-hex id>  raw SMDH (icon + names) of one installed title
+//   GET /save/stat?name=N  {"exists","size","mtime","crc"} of snes9x_3ds/saves/N.srm
+//   GET /save?name=N       that save's bytes
+//   PUT /save?name=N       replace it (old one kept as .bak, auto-resume state set aside)
+#define _GNU_SOURCE // strcasestr
 #include <3ds.h>
 
 #include <arpa/inet.h>
@@ -17,11 +21,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define HTTP_PORT 17500
 #define DISCOVERY_PORT 17501
-#define API_VERSION 1
+#define API_VERSION 2
+#define SAVES_DIR "sdmc:/3ds/snes9x_3ds/saves"
+#define STATES_DIR "sdmc:/3ds/snes9x_3ds/savestates"
+#define MAX_SAVE (0x20000 + 1024)
 #define SOC_BUFFER_SIZE 0x100000
 
 static u32* socBuffer;
@@ -206,17 +215,117 @@ static void reply(int fd, int code, const char* type, const void* body, size_t l
     char head[256];
     int n = snprintf(head, sizeof(head),
                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %u\r\nConnection: close\r\n\r\n",
-                     code, code == 200 ? "OK" : "Not Found", type, (unsigned)len);
+                     code, code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 404 ? "Not Found" : "Server Error", type, (unsigned)len);
     lastSize = (size_t)n + len;
     lastSent = 0;
     lastError = 0;
     if (sendAll(fd, head, (size_t)n) && len) sendAll(fd, body, len);
 }
 
+// ---- saves ----
+static u32 crc32Of(const u8* p, size_t n)
+{
+    static u32 table[256];
+    if (!table[1])
+        for (u32 i = 0; i < 256; i++) {
+            u32 c = i;
+            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+    u32 c = 0xFFFFFFFF;
+    for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFF;
+}
+
+static void urlDecode(char* s)
+{
+    char* o = s;
+    for (; *s; s++) {
+        if (*s == '%' && s[1] && s[2]) {
+            char hex[3] = {s[1], s[2], 0};
+            *o++ = (char)strtol(hex, NULL, 16);
+            s += 2;
+        } else *o++ = *s == '+' ? ' ' : *s;
+    }
+    *o = 0;
+}
+
+// The ?name= value, decoded. Only plain file names (a ROM name without extension).
+static bool queryName(const char* path, char* out, size_t size)
+{
+    const char* q = strstr(path, "?name=");
+    if (!q) return false;
+    snprintf(out, size, "%s", q + 6);
+    char* amp = strchr(out, '&');
+    if (amp) *amp = 0;
+    urlDecode(out);
+    return out[0] && !strchr(out, '/') && !strchr(out, '\\') && !strstr(out, "..") && strlen(out) < 200;
+}
+
+static u8* readWhole(const char* path, size_t* len)
+{
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    u8* data = malloc(MAX_SAVE);
+    *len = data ? fread(data, 1, MAX_SAVE, f) : 0;
+    fclose(f);
+    return data;
+}
+
+static void saveStatJson(const char* name, char* out, size_t size)
+{
+    char path[320];
+    snprintf(path, sizeof(path), "%s/%s.srm", SAVES_DIR, name);
+    size_t len = 0;
+    u8* data = readWhole(path, &len);
+    if (!data) { snprintf(out, size, "{\"exists\":false}"); return; }
+    u64 mtime = 0;
+    if (R_FAILED(archive_getmtime(path, &mtime))) {
+        struct stat st;
+        if (stat(path, &st) == 0) mtime = (u64)st.st_mtime;
+    }
+    snprintf(out, size, "{\"exists\":true,\"size\":%u,\"mtime\":%llu,\"crc\":%lu}",
+             (unsigned)len, (unsigned long long)mtime, (unsigned long)crc32Of(data, len));
+    free(data);
+}
+
+static void setAside(const char* path)
+{
+    char bak[340];
+    snprintf(bak, sizeof(bak), "%s.bak", path);
+    struct stat st;
+    if (stat(path, &st) != 0) return;
+    remove(bak);
+    rename(path, bak);
+}
+
+// Write a new save safely: temp file first, then swap it in.
+static bool writeSave(const char* name, const u8* data, size_t len)
+{
+    char path[320], tmp[340], state[340];
+    snprintf(path, sizeof(path), "%s/%s.srm", SAVES_DIR, name);
+    snprintf(tmp, sizeof(tmp), "%s.vckit-new", path);
+    snprintf(state, sizeof(state), "%s/%s.auto.frz", STATES_DIR, name);
+    mkdir("sdmc:/3ds", 0777);
+    mkdir("sdmc:/3ds/snes9x_3ds", 0777);
+    mkdir(SAVES_DIR, 0777);
+    FILE* f = fopen(tmp, "wb");
+    if (!f) return false;
+    bool ok = fwrite(data, 1, len, f) == len;
+    if (fclose(f) != 0) ok = false;
+    if (ok) {
+        setAside(path);
+        setAside(state); // an auto-resume state would bring the old save back
+        ok = rename(tmp, path) == 0;
+    }
+    if (!ok) remove(tmp);
+    return ok;
+}
+
 static void handleClient(int fd)
 {
-    // Requests are one short line; read until the end of the headers or 2 KB.
-    char req[2048];
+    // Read until the end of the headers (4 KB at most); a PUT body follows.
+    char req[4096];
     size_t len = 0;
     u64 start = osGetTime();
     while (len < sizeof(req) - 1 && osGetTime() - start < 3000) {
@@ -224,24 +333,27 @@ static void handleClient(int fd)
         if (r > 0) {
             len += (size_t)r;
             req[len] = '\0';
-            if (strstr(req, "\r\n\r\n") || strstr(req, "\n\n")) break;
+            if (strstr(req, "\r\n\r\n")) break;
         } else if (r == 0) break;
         else if (errno == EAGAIN || errno == EWOULDBLOCK) svcSleepThread(2000000);
         else break;
     }
     req[len] = '\0';
 
-    char method[8] = "", path[128] = "";
-    if (sscanf(req, "%7s %127s", method, path) != 2 || strcmp(method, "GET") != 0) {
-        reply(fd, 404, "text/plain", "bad request", 11);
+    char method[8] = "", path[1024] = "";
+    if (sscanf(req, "%7s %1023s", method, path) != 2 || (strcmp(method, "GET") != 0 && strcmp(method, "PUT") != 0)) {
+        reply(fd, 400, "text/plain", "bad request", 11);
         return;
     }
+    char* headEnd = strstr(req, "\r\n\r\n");
+    size_t bodyStart = headEnd ? (size_t)(headEnd + 4 - req) : len;
     requests++;
     snprintf(lastPath, sizeof(lastPath), "%s", path);
 
     if (strcmp(path, "/info") == 0) {
         char body[96];
-        int n = snprintf(body, sizeof(body), "{\"app\":\"VCkit Link\",\"api\":%d}", API_VERSION);
+        int n = snprintf(body, sizeof(body), "{\"app\":\"VCkit Link\",\"api\":%d,\"time\":%lld}", API_VERSION,
+                         (long long)time(NULL));
         reply(fd, 200, "application/json", body, (size_t)n);
     } else if (strcmp(path, "/titles") == 0) {
         Buf b = {0};
@@ -254,6 +366,48 @@ static void handleClient(int fd)
         if (s && readSmdh(id, s)) reply(fd, 200, "application/octet-stream", s, sizeof(Smdh));
         else reply(fd, 404, "text/plain", "no such title", 13);
         free(s);
+    } else if (strncmp(path, "/save/stat?", 11) == 0 || strncmp(path, "/save?", 6) == 0) {
+        char name[256];
+        if (!queryName(path, name, sizeof(name))) { reply(fd, 400, "text/plain", "bad name", 8); return; }
+        bool isStat = strncmp(path, "/save/stat?", 11) == 0;
+        if (isStat) {
+            char body[160];
+            saveStatJson(name, body, sizeof(body));
+            reply(fd, 200, "application/json", body, strlen(body));
+        } else if (strcmp(method, "GET") == 0) {
+            char p[320];
+            snprintf(p, sizeof(p), "%s/%s.srm", SAVES_DIR, name);
+            size_t n = 0;
+            u8* data = readWhole(p, &n);
+            if (data) reply(fd, 200, "application/octet-stream", data, n);
+            else reply(fd, 404, "text/plain", "no save", 7);
+            free(data);
+        } else {
+            // PUT: read the body (Content-Length bytes), then swap it in
+            const char* cl = strcasestr(req, "\r\nContent-Length:");
+            long want = cl ? strtol(cl + 17, NULL, 10) : -1;
+            if (want <= 0 || want > MAX_SAVE) { reply(fd, 400, "text/plain", "bad length", 10); return; }
+            u8* data = malloc((size_t)want);
+            if (!data) { reply(fd, 500, "text/plain", "no memory", 9); return; }
+            size_t have = len - bodyStart < (size_t)want ? len - bodyStart : (size_t)want;
+            memcpy(data, req + bodyStart, have);
+            u64 t0 = osGetTime();
+            while (have < (size_t)want && osGetTime() - t0 < 10000) {
+                ssize_t r = recv(fd, data + have, (size_t)want - have, 0);
+                if (r > 0) have += (size_t)r;
+                else if (r == 0) break;
+                else if (errno == EAGAIN || errno == EWOULDBLOCK) svcSleepThread(2000000);
+                else break;
+            }
+            if (have != (size_t)want) reply(fd, 400, "text/plain", "short body", 10);
+            else if (!writeSave(name, data, have)) reply(fd, 500, "text/plain", "write failed", 12);
+            else {
+                char body[160];
+                saveStatJson(name, body, sizeof(body));
+                reply(fd, 200, "application/json", body, strlen(body));
+            }
+            free(data);
+        }
     } else {
         reply(fd, 404, "text/plain", "not found", 9);
     }

@@ -18,9 +18,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <math.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.11"
+#define RUNNER_VERSION "0.1.12"
 #ifndef CORE_OPT
 #define CORE_OPT "O2"
 #endif
@@ -92,6 +93,26 @@ static size_t rec_frames, rec_pos;
 static bool   rec_wrapped;
 static int    audio_jumps, audio_queue_min = 99, audio_clipped;
 static s16    last_l, last_r;
+
+/* Where the emulator's time goes (0.1.12): our profile-sound.patch times the
+ * sound synthesis (Gambatte's four channels, ~2 MHz) and the resampler,
+ * to see what moving sound work to the second CPU core could save. */
+extern unsigned long long (*gambatte_prof_clock)(void);
+extern unsigned long long gambatte_prof_synth_ticks, gambatte_prof_resample_ticks;
+extern int gambatte_prof_doublespeed;
+static unsigned long long prof_clock(void) { return svcGetSystemTick(); }
+static int prof_ds_frames;
+
+/* DC blocker for the sinc (blipper) path (0.1.12). Gambatte's own high-pass
+ * exists only in the cc resampler (turned on in 0.1.11); without one, the
+ * Game Boy's DC offset makes a pop whenever a channel switches on or off.
+ * Same filter as SameBoy's "accurate" high-pass (apu.c): the charge left
+ * after each sample is 0.999958 ^ (CPU clock / sample rate). */
+static float hp_rate, hp_l, hp_r;
+static void hp_setup(float sample_rate)
+{
+   hp_rate = powf(0.999958f, 4194304.0f / sample_rate);
+}
 static u32    rec_rate = 65536;  /* the emulator's sound rate, for the WAV header */
 static u64 upload_ticks; /* time spent handing the picture to the GPU, this frame */
 
@@ -110,7 +131,7 @@ static bool show_fps = true;   /* test builds: always on */
 static const char *opt_colorization = "GBC";
 static const char *opt_mix_frames   = "disabled";
 static const char *opt_colorfix     = "GBC only";
-static const char *opt_resampler    = "cc";
+static const char *opt_resampler    = "sinc"; /* Roxy: sounds better; 0.1.11 log: same speed as cc */
 static bool options_changed;
 
 static const char *core_option(const char *key)
@@ -491,6 +512,7 @@ static bool environment(unsigned cmd, void *data)
             if (av->timing.sample_rate > 0)
             {
                rec_rate        = (u32)(av->timing.sample_rate + 0.5);
+               hp_setup((float)av->timing.sample_rate);
                audio_base_rate = (float)av->timing.sample_rate * (SCREEN_HZ / core_fps);
                if (audio_ok)
                   ndspChnSetRate(0, audio_base_rate);
@@ -575,6 +597,7 @@ static void audio_init(void)
    retro_get_system_av_info(&av);
    core_fps        = (float)av.timing.fps;
    audio_base_rate = (float)av.timing.sample_rate * (SCREEN_HZ / core_fps);
+   hp_setup((float)av.timing.sample_rate);
    /* ndsp needs the DSP firmware (sdmc:/3ds/dspfirm.cdc, made by DSP1) */
    if (R_FAILED(ndspInit()))
    {
@@ -644,8 +667,21 @@ static void audio_push(void)
    }
    if (free_buf)
    {
+      if (strcmp(opt_resampler, "cc"))
       {
-         /* Recorder and click counter: the emulator's own output */
+         size_t k;
+         for (k = 0; k < staged; k++)
+         {
+            float l = staging[k * 2], r = staging[k * 2 + 1];
+            float ol = l - hp_l, or_ = r - hp_r;
+            hp_l = l - (l - hp_l) * hp_rate;
+            hp_r = r - (r - hp_r) * hp_rate;
+            staging[k * 2]     = ol > 32767 ? 32767 : ol < -32768 ? -32768 : (s16)ol;
+            staging[k * 2 + 1] = or_ > 32767 ? 32767 : or_ < -32768 ? -32768 : (s16)or_;
+         }
+      }
+      {
+         /* Recorder and click counter: the emulator's own output (after the DC blocker) */
          size_t k;
          for (k = 0; k < staged; k++)
          {
@@ -868,6 +904,11 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
             diag.draw_sum / diag.frames, diag.draw_max,
             wait_sum / diag.frames, wait_max, late_count, diag.missed,
             audio_dry_count, audio_queue_now);
+      dlog("emulator sound work per frame: synthesis %.2f ms, resampler (%s) %.2f ms; double speed in %d of %d frames",
+            gambatte_prof_synth_ticks / TICKS_PER_MS / diag.frames, opt_resampler,
+            gambatte_prof_resample_ticks / TICKS_PER_MS / diag.frames, prof_ds_frames, diag.frames);
+      gambatte_prof_synth_ticks = gambatte_prof_resample_ticks = 0;
+      prof_ds_frames = 0;
       if (audio_jumps || audio_clipped || audio_queue_min < 2)
          dlog("sound: %d sudden jumps, %d clipped samples, queue low point %d",
                audio_jumps, audio_clipped, audio_queue_min);
@@ -1337,6 +1378,7 @@ int main(void)
       slide = slide_from = slide_to = game_on_bottom ? 1.0f : 0.0f;
    }
 
+   gambatte_prof_clock = prof_clock;
    retro_set_environment(environment);
    retro_set_video_refresh(video_refresh);
    retro_set_audio_sample(audio_sample);
@@ -1448,6 +1490,7 @@ int main(void)
          pad_mask = read_pad(held);
          tilt_update();
          retro_run();
+         prof_ds_frames += gambatte_prof_doublespeed;
       }
       t_core = svcGetSystemTick();
       if (!paused)

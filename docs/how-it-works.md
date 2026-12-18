@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.11)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.12)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -542,6 +542,15 @@ inside stays MIT.
   filter over the recording on the PC: mean -21902 -> -4, the silence goes to 0, 13 samples clamped in
   20 s. Also: when the sound queue runs dry, the filler now holds the last sample instead of jumping to 0.
   Note: the "sudden jumps" count in the log also counts normal square-wave edges; it isn't a pop counter.
+- **Resampler and Kirby's speed (0.1.12):** Roxy found `sinc` (blipper, 32 kHz) sounds better than `cc`;
+  the 0.1.11 log showed the same emulator time for both (19.1 ms a frame in Kirby), so `sinc` is now the
+  default (Y while paused still switches). Gambatte's high-pass filter only exists in the `cc` path, so for
+  `sinc` the runner now removes the DC offset itself, with SameBoy's "accurate" high-pass (`apu.c`: the
+  charge kept per sample is 0.999958 ^ (4194304 / sample rate), ~28 Hz at 32 kHz).
+  Kirby runs at ~52 FPS on the o3ds (19.1 ms a frame). `runner/core-patches/profile-sound.patch` times
+  Gambatte's sound synthesis (`PSG::accumulateChannels`, four channels at ~2 MHz) and the resampler, and
+  notes double-speed mode; the log shows them once a second. If sound work is a big share, it can move to
+  the second CPU core (what Snes9x 3DS does).
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

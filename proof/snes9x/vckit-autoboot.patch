@@ -1,0 +1,63 @@
+diff --git a/source/3dsmain.cpp b/source/3dsmain.cpp
+index ff4f8fb..a9ae5b8 100644
+--- a/source/3dsmain.cpp
++++ b/source/3dsmain.cpp
+@@ -2893,6 +2893,49 @@ void emulatorLoop()
+ //---------------------------------------------------------
+ // Main entrypoint.
+ //---------------------------------------------------------
++//----------------------------------------------------------------------
++// VCkit: if a ROM is packed in romfs:/vckit/, boot it directly (VC-style).
++// The SD card's "last opened" folder is left untouched so a normal
++// Snes9x install keeps its own file browser position.
++//----------------------------------------------------------------------
++#include <dirent.h>
++static bool vckitAutoBoot()
++{
++    if (!session3DS.isRomFsLoaded) return false;
++
++    DIR* dir = opendir("romfs:/vckit");
++    if (!dir) return false;
++
++    static const char* exts[] = { ".sfc", ".smc", ".fig", ".swc", ".bs", NULL };
++    char found[NAME_MAX + 1] = "";
++    struct dirent* ent;
++    while (!found[0] && (ent = readdir(dir)) != NULL) {
++        const char* dot = strrchr(ent->d_name, '.');
++        if (!dot) continue;
++        for (int i = 0; exts[i]; i++)
++            if (strcasecmp(dot, exts[i]) == 0) { snprintf(found, sizeof(found), "%s", ent->d_name); break; }
++    }
++    closedir(dir);
++    if (!found[0]) return false;
++
++    char prevDir[sizeof(settings3DS.lastSelectedDir)];
++    char prevFile[sizeof(settings3DS.lastSelectedFilename)];
++    snprintf(prevDir, sizeof(prevDir), "%s", settings3DS.lastSelectedDir);
++    snprintf(prevFile, sizeof(prevFile), "%s", settings3DS.lastSelectedFilename);
++
++    file3dsSetCurrentDir("romfs:/vckit/");
++    snprintf(romFileName, sizeof(romFileName), "%s", found);
++    bool ok = emulatorLoadRom();
++
++    snprintf(settings3DS.lastSelectedDir, sizeof(settings3DS.lastSelectedDir), "%s", prevDir);
++    snprintf(settings3DS.lastSelectedFilename, sizeof(settings3DS.lastSelectedFilename), "%s", prevFile);
++
++    if (!ok) { file3dsSetCurrentDir(prevDir[0] ? prevDir : NULL); return false; }
++
++    sav3dsLoadAuto();
++    return true;
++}
++
+ int main(int argc, char **argv)
+ {
+     updaterSetExecutablePath(argc > 0 ? argv[0] : NULL);
+@@ -2916,7 +2959,7 @@ int main(int argc, char **argv)
+     img3dsOpenThumbnailCache();
+     gfxSetDoubleBuffering(settings3DS.SecondScreen, true);
+ 
+-    session3DS.emulatorState = EMUSTATE_PAUSEMENU;
++    session3DS.emulatorState = vckitAutoBoot() ? EMUSTATE_EMULATE : EMUSTATE_PAUSEMENU;
+     updater3dsStartAutoCheck();
+     
+     while (aptMainLoop() && session3DS.emulatorState != EMUSTATE_END) {

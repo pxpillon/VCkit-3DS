@@ -2,6 +2,8 @@
 # Phase 1 proof: build a Snes9x 3DS CIA with a custom icon, banner and title ID.
 # Every step here is something the VCkit app must later do on its own.
 set -euo pipefail
+# Usage: build.sh [path/to/game.sfc]   (no ROM = plain emulator with file menu)
+ROM="${1:-}"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$HERE/work}"
@@ -27,6 +29,17 @@ fi
 if [ ! -d "$SRC/libs/citro3d/.git" ]; then
   git clone -q https://github.com/devkitPro/citro3d.git "$SRC/libs/citro3d"
   git -C "$SRC/libs/citro3d" fetch -q origin tag v1.7.1
+fi
+
+# 1c. VCkit patch: boot a ROM packed in romfs:/vckit/ straight away, skipping the menu.
+git -C "$SRC" apply --check "$HERE/vckit-autoboot.patch" 2>/dev/null && \
+  git -C "$SRC" apply "$HERE/vckit-autoboot.patch"
+
+# 1d. Pack the ROM (if any) inside the CIA. Saves still go to the SD card.
+rm -rf "$SRC/romfs/vckit"
+if [ -n "$ROM" ]; then
+  mkdir -p "$SRC/romfs/vckit"
+  cp "$ROM" "$SRC/romfs/vckit/"
 fi
 
 # 2. Swap in our icon and banner art.

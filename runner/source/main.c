@@ -5,16 +5,21 @@
  * a slide), sound locked to the 3DS screen's refresh, buttons, and saves in
  * RetroArch's format (so tablet sync keeps working). The VCkit menu (menu/)
  * is left out until the core runs smoothly: a tap just pauses (0.1.2).
+ * Test builds write a debug log to sdmc:/3ds/vckit/debug.txt (0.1.3).
  * How and why: docs/how-it-works.md, section 8. */
 #include <3ds.h>
 #include <citro2d.h>
 #include <dirent.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include "libretro.h"
+
+#define RUNNER_VERSION "0.1.3"
 
 /* Room for the core and, later, the menu's drawing code */
 u32 __stacksize__ = 256 * 1024;
@@ -165,6 +170,88 @@ static void *read_whole(const char *path, size_t *len)
    return buf;
 }
 
+/* ---------- Debug log (test builds) ---------- */
+/* Everything worth knowing goes to sdmc:/3ds/vckit/debug.txt, so a test can
+ * be read afterwards instead of guessed at. Lines collect in memory and go to
+ * the SD card every 5 seconds (and on quit): writing to the SD card can take
+ * a few ms, so it is done rarely, timed, and any stutter right after a write
+ * is marked as such. The previous run's log is kept as debug-old.txt. */
+#define LOG_DIR  "sdmc:/3ds/vckit"
+#define LOG_PATH LOG_DIR "/debug.txt"
+#define LOG_OLD  LOG_DIR "/debug-old.txt"
+static FILE  *log_f;
+static char   log_buf[32768];
+static size_t log_len;
+static int    log_dropped;   /* lines lost because the memory buffer was full */
+static u64    log_t0;        /* start of the run, for the time stamps */
+
+static void dlog(const char *fmt, ...)
+{
+   va_list ap;
+   int n;
+   size_t room = sizeof(log_buf) - log_len;
+   char stamp[16];
+   if (!log_f)
+      return;
+   snprintf(stamp, sizeof(stamp), "%7.2f ", (osGetTime() - log_t0) / 1000.0);
+   if (room < 200)
+   {
+      log_dropped++;
+      return;
+   }
+   memcpy(log_buf + log_len, stamp, strlen(stamp));
+   log_len += strlen(stamp);
+   room    -= strlen(stamp);
+   va_start(ap, fmt);
+   n = vsnprintf(log_buf + log_len, room - 1, fmt, ap);
+   va_end(ap);
+   if (n < 0)
+      n = 0;
+   if ((size_t)n > room - 2)
+      n = (int)room - 2;
+   log_len += n;
+   if (log_len && log_buf[log_len - 1] != '\n')
+      log_buf[log_len++] = '\n';
+}
+
+/* Returns how long the write took, in ticks */
+static u64 log_flush(void)
+{
+   u64 t0 = svcGetSystemTick();
+   if (!log_f || !log_len)
+      return 0;
+   if (log_dropped)
+   {
+      char tmp[64];
+      int n = snprintf(tmp, sizeof(tmp), "        (%d lines lost: too many at once)\n", log_dropped);
+      fwrite(log_buf, 1, log_len, log_f);
+      fwrite(tmp, 1, n, log_f);
+      log_dropped = 0;
+   }
+   else
+      fwrite(log_buf, 1, log_len, log_f);
+   fflush(log_f);
+   log_len = 0;
+   return svcGetSystemTick() - t0;
+}
+
+static void log_open(void)
+{
+   mkdirs(LOG_DIR);
+   remove(LOG_OLD);
+   rename(LOG_PATH, LOG_OLD);
+   log_f  = fopen(LOG_PATH, "w");
+   log_t0 = osGetTime();
+}
+
+static void log_close(void)
+{
+   log_flush();
+   if (log_f)
+      fclose(log_f);
+   log_f = NULL;
+}
+
 /* ---------- Finding the game ---------- */
 /* The ROM packed in romfs:/vckit/ (test builds carry none: the first game in
  * sdmc:/vckit-test/), as the RetroArch builds did. */
@@ -196,9 +283,20 @@ static bool find_game(void)
 }
 
 /* ---------- libretro callbacks ---------- */
+/* The emulator's own messages go to the debug log too */
 static void core_log(enum retro_log_level level, const char *fmt, ...)
 {
-   (void)level; (void)fmt;
+   static const char *names[4] = { "debug", "info", "WARN", "ERROR" };
+   char msg[200];
+   size_t n;
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(msg, sizeof(msg), fmt, ap);
+   va_end(ap);
+   n = strlen(msg);
+   while (n && (msg[n - 1] == '\n' || msg[n - 1] == '\r'))
+      msg[--n] = 0;
+   dlog("core %s: %s", names[level < 4 ? level : 3], msg);
 }
 
 static bool environment(unsigned cmd, void *data)
@@ -313,7 +411,10 @@ static void audio_init(void)
    audio_base_rate = (float)av.timing.sample_rate * (SCREEN_HZ / core_fps);
    /* ndsp needs the DSP firmware (sdmc:/3ds/dspfirm.cdc, made by DSP1) */
    if (R_FAILED(ndspInit()))
+   {
+      dlog("sound: ndspInit failed (no sdmc:/3ds/dspfirm.cdc? run DSP1 once)");
       return;
+   }
    audio_ok = true;
    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
    ndspChnReset(0);
@@ -432,11 +533,18 @@ static void saves_write(bool force)
    h = hash_bytes(ram, n);
    if (!force && h == save_hash)
       return;
-   mkdirs(SAVE_DIR);
-   if (write_file(save_path, ram, n))
-      save_hash = h;
-   if (rtc && rn)
-      write_file(rtc_path, rtc, rn);
+   {
+      u64 t0 = svcGetSystemTick();
+      bool ok;
+      mkdirs(SAVE_DIR);
+      ok = write_file(save_path, ram, n);
+      if (ok)
+         save_hash = h;
+      if (rtc && rn)
+         write_file(rtc_path, rtc, rn);
+      dlog("save written (%u bytes): %s, took %.1f ms", (unsigned)n, ok ? "ok" : "FAILED",
+            (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000.0f));
+   }
 }
 
 /* ---------- Moving the game between screens ---------- */
@@ -484,6 +592,16 @@ static struct { float core_sum, core_max, up_sum, up_max, draw_sum, draw_max; in
 static char diag_line[160];
 static u64 diag_t0, loop_prev;
 
+/* The previous frame, for explaining a stutter when the next one starts late.
+ * wait = time inside draw_frame: building the picture plus waiting for the
+ * screen's refresh. With core + other well under 16.7 ms, a late frame there
+ * points at the GPU or the screen sync, not the emulator. */
+enum { EV_LOG = 1, EV_SAVE = 2, EV_TOUCH = 4, EV_SLIDE = 8 };
+static struct { float core, gpu, other, wait; int events; } last_frame;
+static float wait_sum, wait_max;
+static int stutters_logged_this_second;
+static int frame_events; /* EV_* that happened in the frame being run */
+
 static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
 {
    float core = (t_core - t_start) / TICKS_PER_MS;
@@ -498,8 +616,21 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
    if (draw > diag.draw_max) diag.draw_max = draw;
    /* Loop start to loop start longer than 1.5 refreshes: a refresh was missed */
    if (loop_prev && (t_start - loop_prev) / TICKS_PER_MS > 1.5f * 1000.0f / SCREEN_HZ)
+   {
       diag.missed++;
+      if (stutters_logged_this_second++ < 20)
+         dlog("stutter: frame took %.1f ms (core %.1f, gpu %.1f, other %.1f, wait %.1f)%s%s%s%s",
+               (t_start - loop_prev) / TICKS_PER_MS, last_frame.core, last_frame.gpu,
+               last_frame.other, last_frame.wait,
+               last_frame.events & EV_LOG   ? "  after log write" : "",
+               last_frame.events & EV_SAVE  ? "  after save write" : "",
+               last_frame.events & EV_TOUCH ? "  touch" : "",
+               last_frame.events & EV_SLIDE ? "  sliding" : "");
+   }
    loop_prev = t_start;
+   last_frame.core  = core;
+   last_frame.gpu   = up;
+   last_frame.other = draw;
    diag.frames++;
    if (osGetTime() - diag_t0 >= 1000)
    {
@@ -509,6 +640,14 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
             diag.up_sum / diag.frames, diag.up_max,
             diag.draw_sum / diag.frames, diag.draw_max, diag.missed,
             audio_dry_count, audio_queue_now, audio_ok ? "" : "  NO SOUND: run DSP1 once");
+      dlog("second: %d frames, core %.1f/%.1f ms, gpu %.1f/%.1f, other %.1f/%.1f, wait %.1f/%.1f, missed %d, sound dry %d, queue %d",
+            diag.frames, diag.core_sum / diag.frames, diag.core_max,
+            diag.up_sum / diag.frames, diag.up_max,
+            diag.draw_sum / diag.frames, diag.draw_max,
+            wait_sum / diag.frames, wait_max, diag.missed,
+            audio_dry_count, audio_queue_now);
+      wait_sum = wait_max = 0;
+      stutters_logged_this_second = 0;
       memset(&diag, 0, sizeof(diag));
       audio_dry_count = 0;
       diag_t0 = osGetTime();
@@ -519,7 +658,7 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
 /* Fixed words are laid out once at the start, not every frame */
 static C2D_TextBuf static_buf;
 static C2D_Text txt_top_hint, txt_top_hint2, txt_bot_hint, txt_bot_hint2;
-static C2D_Text txt_paused, txt_paused2, txt_paused3;
+static C2D_Text txt_paused, txt_paused2, txt_paused3, txt_paused4;
 
 static void text_once(C2D_Text *t, const char *s)
 {
@@ -598,6 +737,7 @@ static void draw_frame(bool paused)
       draw_centered(&txt_paused, BOT_W / 2.0f, 80, 0.8f, white);
       draw_centered(&txt_paused2, BOT_W / 2.0f, 120, 0.5f, dim);
       draw_centered(&txt_paused3, BOT_W / 2.0f, 145, 0.5f, dim);
+      draw_centered(&txt_paused4, BOT_W / 2.0f, 200, 0.45f, dim);
    }
    else
    {
@@ -656,6 +796,8 @@ static int gesture_update(bool touching, int ty)
 static void fail(const char *msg)
 {
    C2D_Text a, b;
+   dlog("ERROR shown: %s", msg);
+   log_flush();
    C2D_TextBufClear(text_buf);
    C2D_TextParse(&a, text_buf, msg);
    C2D_TextParse(&b, text_buf, "Press START to close");
@@ -700,6 +842,7 @@ int main(void)
    text_once(&txt_paused,    "Paused");
    text_once(&txt_paused2,   "Tap to carry on");
    text_once(&txt_paused3,   "START + SELECT: save and quit");
+   text_once(&txt_paused4,   "Debug log: sdmc:/3ds/vckit/debug.txt");
 
    C3D_TexInit(&game_tex, 256, 256, GPU_RGB565);
    C3D_TexSetFilter(&game_tex, GPU_NEAREST, GPU_NEAREST);
@@ -707,6 +850,21 @@ int main(void)
    memset(game_linear, 0, 256 * 256 * 2);
    game_sub.width = 160; game_sub.height = 144;
    game_sub.top = 1.0f; game_sub.right = 160 / 256.0f; game_sub.bottom = 1.0f - 144 / 256.0f;
+
+   log_open();
+   {
+      bool n3ds = false;
+      u32 cpu_limit = 0;
+      time_t now = time(NULL);
+      struct tm *tm = gmtime(&now);
+      APT_CheckNew3DS(&n3ds);
+      APT_GetAppCpuTimeLimit(&cpu_limit);
+      dlog("VCkit GB runner %s, %s, clock %04d-%02d-%02d %02d:%02d", RUNNER_VERSION,
+            n3ds ? "New 3DS" : "old 3DS", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+            tm->tm_hour, tm->tm_min);
+      dlog("system core time limit for us: %lu%%", (unsigned long)cpu_limit);
+      log_flush();
+   }
 
    if (!find_game())
    {
@@ -718,6 +876,8 @@ int main(void)
    APT_GetProgramID(&tid);
    snprintf(game_dir, sizeof(game_dir), "sdmc:/3ds/vckit/%016llX", (unsigned long long)tid);
    mkdirs(game_dir);
+   dlog("game: %s", game_path);
+   dlog("title ID %016llX, settings in %s", (unsigned long long)tid, game_dir);
 
    /* Where the game was last played */
    {
@@ -754,8 +914,22 @@ int main(void)
       fail("The emulator couldn't start this game");
       goto out;
    }
+   {
+      struct retro_system_info si;
+      struct retro_system_av_info av;
+      retro_get_system_info(&si);
+      retro_get_system_av_info(&av);
+      dlog("core: %s %s, rom %u bytes", si.library_name, si.library_version, (unsigned)rom_len);
+      dlog("core picture %ux%u at %.4f fps, sound %.0f Hz", av.geometry.base_width,
+            av.geometry.base_height, av.timing.fps, av.timing.sample_rate);
+   }
    saves_load();
+   dlog("save: %s (%u bytes)", save_path, (unsigned)retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));
    audio_init();
+   dlog("sound: %s, played at %.1f Hz (screen %.4f Hz / game %.4f fps)",
+         audio_ok ? "on" : "OFF", audio_base_rate, SCREEN_HZ, core_fps);
+   dlog("game on the %s screen; running", game_on_bottom ? "bottom" : "top");
+   log_flush();
    diag_t0 = osGetTime();
 
    while (aptMainLoop() && !quit_requested)
@@ -774,13 +948,22 @@ int main(void)
             paused = !paused;
             if (audio_ok)
                ndspChnSetPaused(0, paused);
+            dlog(paused ? "paused" : "resumed");
+            loop_prev = 0; /* the pause itself is not a stutter */
             break;
-         case GESTURE_DOWN: if (!paused) move_game(1); break;
-         case GESTURE_UP:   if (!paused) move_game(0); break;
+         case GESTURE_DOWN: if (!paused) { move_game(1); dlog("swipe: game to the bottom screen"); } break;
+         case GESTURE_UP:   if (!paused) { move_game(0); dlog("swipe: game to the top screen"); } break;
          default: break;
       }
+      if (held & KEY_TOUCH)
+         frame_events |= EV_TOUCH;
+      if (slide > 0.0f && slide < 1.0f)
+         frame_events |= EV_SLIDE;
       if (paused && (held & KEY_START) && (held & KEY_SELECT))
+      {
          quit_requested = true;
+         dlog("quit (START + SELECT)");
+      }
 
       if (!paused)
       {
@@ -792,12 +975,34 @@ int main(void)
       {
          audio_push();
          if (++fps_frames % 600 == 0)
+         {
             saves_write(false); /* about every 10 seconds, only if changed */
+            frame_events |= EV_SAVE;
+         }
+         if (fps_frames % 300 == 150)
+         {
+            u64 t = log_flush(); /* every 5 seconds, between the save checks */
+            frame_events |= EV_LOG;
+            if (t / TICKS_PER_MS > 2.0f)
+               dlog("log write took %.1f ms", t / TICKS_PER_MS);
+         }
       }
       slide_update();
       diag_frame(t_start, t_core, svcGetSystemTick());
-      draw_frame(paused);
+      {
+         u64 t_draw = svcGetSystemTick();
+         float wait;
+         draw_frame(paused);
+         wait = (svcGetSystemTick() - t_draw) / TICKS_PER_MS;
+         wait_sum += wait;
+         if (wait > wait_max) wait_max = wait;
+         last_frame.wait   = wait;
+         last_frame.events = frame_events;
+         frame_events      = 0;
+      }
    }
+   if (!quit_requested)
+      dlog("closed from the HOME menu or power button");
 
    saves_write(true);
    retro_unload_game();
@@ -805,6 +1010,8 @@ int main(void)
    if (audio_ok)
       ndspExit();
 out:
+   dlog("end");
+   log_close();
    free(rom);
    C2D_TextBufDelete(text_buf);
    C2D_TextBufDelete(static_buf);

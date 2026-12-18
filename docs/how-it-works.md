@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.2)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.3)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -456,6 +456,21 @@ inside stays MIT.
   **Why:** 0.1.1 stuttered on the o3ds; RetroArch was already at ~59 FPS, so the core is near the
   o3ds limit and the numbers show which part pushes a frame over 16.7 ms. Fixed text is laid out
   once at start, the numbers once a second (laying out text every frame costs CPU).
+- **Debug log (0.1.3):** `sdmc:/3ds/vckit/debug.txt` (the run before is kept as `debug-old.txt`).
+  **Why:** Claude runs in the cloud and can't see the 3DS; a photo of the screen shows one second, the
+  log shows the whole run. It holds: the runner version, old/New 3DS, the second core's time limit, the
+  game, core name and picture/sound rates, whether sound started; then one line per second (`core`,
+  `gpu`, `other` as on screen, plus `wait` = time in `draw_frame`, which includes waiting for the
+  screen's refresh); one `stutter:` line per late frame with the previous frame's breakdown and what
+  happened in it (log write, save write, touch, slide); the emulator's own messages (`core_log`);
+  pause, resume, swipes, save writes with their time, errors, and how the game was closed.
+  Lines collect in memory (32 KB) and go to the SD card every 5 seconds and on quit, because an SD
+  write can take a few ms; writes longer than 2 ms are logged, and stutters right after one are marked,
+  so the log can't hide its own cost. A crash loses at most the last 5 seconds.
+  **Getting it to Claude without a PC:** install ftpd on the 3DS (Universal-Updater). It shows an
+  address like `192.168.x.x:5000`. An FTP app on the tablet connects to it; copy `/3ds/vckit/debug.txt`
+  and attach it in the chat. Rosalina's screenshots (L + Down + Select, then "Take screenshot") land in
+  `/luma/screenshots/` the same way.
 - **What other o3ds emulators do** (for the next step): Snes9x 3DS raises the app's share of the
   second CPU core (`APT_SetAppCpuTimeLimit(45)`) and runs its sound mixing in a thread there.
 - **Saves:** RetroArch's format and folder: `sdmc:/retroarch/cores/savefiles/Gambatte/<rom>.srm`, and

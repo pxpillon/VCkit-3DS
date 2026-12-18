@@ -1,0 +1,156 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'sender.dart';
+
+/// Talks to VCkit Link, the companion app running on the 3DS.
+/// Discovery: UDP `VCKIT?` broadcast to port 17501; the 3DS answers `VCKIT! <http port> <api>`.
+const discoveryPort = 17501;
+
+class Found3ds {
+  Found3ds(this.ip, this.port);
+  final String ip;
+  final int port;
+}
+
+/// Ask the local network for 3DSes running VCkit Link.
+Future<List<Found3ds>> discover3ds({Duration wait = const Duration(seconds: 2)}) async {
+  final sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+  sock.broadcastEnabled = true;
+  final found = <String, Found3ds>{};
+  final sub = sock.listen((e) {
+    if (e != RawSocketEvent.read) return;
+    final d = sock.receive();
+    if (d == null) return;
+    final parts = utf8.decode(d.data, allowMalformed: true).trim().split(' ');
+    if (parts.length >= 2 && parts[0] == 'VCKIT!') {
+      found[d.address.address] = Found3ds(d.address.address, int.tryParse(parts[1]) ?? 17500);
+    }
+  });
+  final msg = utf8.encode('VCKIT?');
+  final targets = {'255.255.255.255'};
+  final me = await CiaServer.localIp();
+  if (me != null) targets.add(me.replaceFirst(RegExp(r'\.\d+$'), '.255')); // most home Wi-Fi is /24
+  // a few tries: Wi-Fi drops broadcast packets now and then
+  for (var i = 0; i < 3; i++) {
+    for (final t in targets) {
+      try {
+        sock.send(msg, InternetAddress(t), discoveryPort);
+      } catch (_) {}
+    }
+    await Future.delayed(wait ~/ 3);
+  }
+  await sub.cancel();
+  sock.close();
+  return found.values.toList();
+}
+
+/// A title installed on the 3DS SD card.
+class InstalledTitle {
+  InstalledTitle({required this.id, required this.version, required this.product,
+      required this.name, required this.longName, required this.publisher});
+
+  factory InstalledTitle.fromJson(Map<String, dynamic> j) => InstalledTitle(
+        id: int.parse(j['id'] as String, radix: 16),
+        version: j['version'] as int? ?? 0,
+        product: j['product'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        longName: j['long'] as String? ?? '',
+        publisher: j['publisher'] as String? ?? '',
+      );
+
+  final int id, version;
+  final String product, name, longName, publisher;
+
+  int get uniqueId => (id >> 8) & 0xFFFFF;
+  String get idHex => id.toRadixString(16).toUpperCase().padLeft(16, '0');
+
+  /// Built by VCkit: our product code and our ID range.
+  bool get isVckit => product.startsWith('CTR-P-V') && uniqueId >= 0xC0000 && uniqueId < 0xF0000;
+
+  String get versionText => 'v${version >> 10}.${(version >> 4) & 63}.${version & 15}';
+}
+
+/// Title version as the 3DS stores it, from (major, minor, micro).
+int titleVersion((int, int, int) v) => (v.$1 << 10) | (v.$2 << 4) | v.$3;
+
+class LinkClient {
+  LinkClient(this.ip, [this.port = 17500]);
+  final String ip;
+  final int port;
+
+  Future<Uint8List> _get(String path, {Duration timeout = const Duration(seconds: 20)}) async {
+    final http = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await http.get(ip, port, path);
+      final res = await req.close().timeout(timeout);
+      final bytes = await res.fold<BytesBuilder>(BytesBuilder(), (b, d) => b..add(d)).timeout(timeout);
+      if (res.statusCode != 200) throw HttpException('3DS answered ${res.statusCode} for $path');
+      return bytes.takeBytes();
+    } finally {
+      http.close(force: true);
+    }
+  }
+
+  Future<bool> ping() async {
+    try {
+      final j = jsonDecode(utf8.decode(await _get('/info', timeout: const Duration(seconds: 4))));
+      return j is Map && j['app'] == 'VCkit Link';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<InstalledTitle>> titles() async {
+    final j = jsonDecode(utf8.decode(await _get('/titles', timeout: const Duration(seconds: 60)), allowMalformed: true));
+    return [for (final t in j as List) InstalledTitle.fromJson(t as Map<String, dynamic>)];
+  }
+
+  /// The title's 48x48 icon as a BMP, or null.
+  Future<Uint8List?> icon(InstalledTitle t) async {
+    try {
+      return smdhIconBmp(await _get('/smdh/${t.idHex}'));
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Decode the large icon of an SMDH (48x48 RGB565, 8x8 tiles in Z-order) into a BMP file.
+Uint8List? smdhIconBmp(Uint8List smdh) {
+  const off = 0x24C0, w = 48, h = 48;
+  if (smdh.length < off + w * h * 2 || String.fromCharCodes(smdh.sublist(0, 4)) != 'SMDH') return null;
+  final src = ByteData.sublistView(smdh, off, off + w * h * 2);
+  final rgb = Uint8List(w * h * 4); // BGRA, top row first
+  var i = 0;
+  for (var ty = 0; ty < h ~/ 8; ty++) {
+    for (var tx = 0; tx < w ~/ 8; tx++) {
+      for (var k = 0; k < 64; k++) {
+        final x = tx * 8 + ((k & 1) | ((k >> 1) & 2) | ((k >> 2) & 4));
+        final y = ty * 8 + (((k >> 1) & 1) | ((k >> 2) & 2) | ((k >> 3) & 4));
+        final v = src.getUint16(i++ * 2, Endian.little);
+        final p = (y * w + x) * 4;
+        rgb[p] = (v & 31) * 255 ~/ 31;
+        rgb[p + 1] = ((v >> 5) & 63) * 255 ~/ 63;
+        rgb[p + 2] = (v >> 11) * 255 ~/ 31;
+        rgb[p + 3] = 255;
+      }
+    }
+  }
+  final bmp = ByteData(54 + rgb.length);
+  bmp
+    ..setUint8(0, 0x42)
+    ..setUint8(1, 0x4D)
+    ..setUint32(2, 54 + rgb.length, Endian.little)
+    ..setUint32(10, 54, Endian.little)
+    ..setUint32(14, 40, Endian.little)
+    ..setInt32(18, w, Endian.little)
+    ..setInt32(22, -h, Endian.little) // negative height: rows go top to bottom
+    ..setUint16(26, 1, Endian.little)
+    ..setUint16(28, 32, Endian.little);
+  final out = bmp.buffer.asUint8List();
+  out.setRange(54, out.length, rgb);
+  return out;
+}

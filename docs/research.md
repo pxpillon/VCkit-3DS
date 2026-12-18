@@ -70,6 +70,14 @@ What already exists, and how each VCkit piece is normally done.
 - Not used: SaveSync / RetroSync (need a self-hosted server; no snes9x_3ds support). FTP push to ftpd
   is a possible later two-way option.
 
+## 3DS companion: VCkit Link (step 1, 2026-12-18)
+
+- Over FTP only title IDs are visible: installed titles under `Nintendo 3DS/<ID0>/<ID1>/title` are
+  encrypted per console (3dbrew SD Filesystem). A 3DS app can list titles (`AM_GetTitleList`) and read
+  each one's SMDH through `ARCHIVE_SAVEDATA_AND_CONTENT` (same as FBI's title list), so it shows names and icons.
+- Discovery like 3dslink: the phone broadcasts, the 3DS answers by unicast (no multicast lock needed on Android).
+- Tested in Azahar: discovery, `/titles`, SMDH icon decode (48x48 RGB565, 8x8 tiles in Z-order) all work.
+
 ## App signing (Android)
 
 - Android refuses updates signed with a different key ("App not installed").

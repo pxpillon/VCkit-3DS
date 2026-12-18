@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vckit/core/saves.dart';
 import 'package:vckit/core/builder.dart';
 import 'package:vckit/core/library.dart';
+import 'package:vckit/core/link.dart';
 import 'package:vckit/core/roms.dart';
 import 'package:vckit/core/start_settings.dart';
 
@@ -71,5 +72,14 @@ void main() {
     final a = Uint8List(0x800), b = Uint8List(0x800)..[5] = 1;
     expect(saveStamp(a), saveStamp(Uint8List(0x800)));
     expect(saveStamp(a), isNot(saveStamp(b)));
+  });
+
+  test('3DS titles: VCkit detection and versions', () {
+    final t = InstalledTitle.fromJson({'id': '000400000C567900', 'version': 1024 + 16 + 3, 'product': 'CTR-P-V5679', 'name': 'x'});
+    expect(t.uniqueId, 0xC5679);
+    expect(t.isVckit, isTrue);
+    expect(t.versionText, 'v1.1.3');
+    expect(titleVersion(CiaBuilder.versionFor(19)), t.version);
+    expect(InstalledTitle.fromJson({'id': '000400000F7C1000', 'product': 'CTR-P-VLNK'}).isVckit, isFalse);
   });
 }

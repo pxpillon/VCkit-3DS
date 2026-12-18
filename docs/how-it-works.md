@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.1)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.2)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -445,11 +445,19 @@ inside stays MIT.
 - **Screens:** swipe down on the bottom screen moves the game there, swipe up moves it back
   (`vkm_gesture_update`); it slides across in 300 ms (`slide`, eased). The choice is kept in
   `sdmc:/3ds/vckit/<TitleID>/screen.txt`. The empty screen says what a swipe or tap does.
-- **Menu:** a tap opens the VCkit menu on the bottom screen (the game pauses, the sound pauses, and a
-  game on the bottom shows on the top meanwhile). Its picture goes to a 512x256 texture the same way.
-  Working in 0.1.0: resume, save/load state (5 slots, with a picture of the game), reset, quit,
-  game screen, scaling, bilinear filter, volume, GB colorization, frame blending, colour correction.
-  Settings: `sdmc:/3ds/vckit/<TitleID>/menu.cfg`; states: `state1.state` + `state1.pic` there.
+- **Menu: left out for now** (Roxy, after 0.1.1 stuttered: a dummy until the core runs smoothly). A tap
+  pauses (game and sound), another tap carries on; START + SELECT while paused saves and quits.
+  0.1.0/0.1.1 had the full VCkit menu inside (save states, settings); that code is in git history.
+- **Measurements on the top screen (0.1.2):** once a second: frames drawn; `core` = time in the emulator
+  per frame (average / worst), of which `gpu` = waiting for the GPU to take the picture
+  (`C3D_SyncDisplayTransfer` waits behind the previous frame's drawing); `other` = the rest of the loop
+  before waiting for the screen; `missed` = frames longer than 1.5 screen refreshes (each one a
+  stutter); `sound dry` = times the sound queue ran empty; `queue` = sound buffers waiting.
+  **Why:** 0.1.1 stuttered on the o3ds; RetroArch was already at ~59 FPS, so the core is near the
+  o3ds limit and the numbers show which part pushes a frame over 16.7 ms. Fixed text is laid out
+  once at start, the numbers once a second (laying out text every frame costs CPU).
+- **What other o3ds emulators do** (for the next step): Snes9x 3DS raises the app's share of the
+  second CPU core (`APT_SetAppCpuTimeLimit(45)`) and runs its sound mixing in a thread there.
 - **Saves:** RetroArch's format and folder: `sdmc:/retroarch/cores/savefiles/Gambatte/<rom>.srm`, and
   `<rom>.rtc` for games with a clock (RetroArch keeps the clock in its own file too). Saves from the
   RetroArch test builds carry over; tablet sync stays the same. Written about every 10 seconds if the

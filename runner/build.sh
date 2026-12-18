@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.1.1}"
+VERSION="${VERSION:-0.1.2}"
 IFS=. read -r MAJ MIN MIC <<< "$VERSION"
 GB_REV=c29be25df4e65241cb91830f138e2ef93a4cbdbd   # libretro/gambatte-libretro, tested
 WORK="${WORK:-$HERE/work}"
@@ -25,9 +25,8 @@ cp "$WORK/gb/gambatte_libretro_ctr.a" "$HERE/core/"
 rm -rf "$HERE/core/libretro-common"
 cp -r "$WORK/gb/libgambatte/libretro-common" "$HERE/core/"
 
-# 2. The VCkit menu (LVGL), then the runner
-"$HERE/../menu/get-lvgl.sh"
-$DOCKER sh -c "cd /src/menu && make -j$(nproc) 3ds && cd /src/runner && make"
+# 2. The runner (the VCkit menu joins once the core runs smoothly)
+$DOCKER sh -c "cd /src/runner && make"
 
 # 3. The CIA
 T="$WORK/cia"; rm -rf "$T"; mkdir -p "$T/romfs/vckit"

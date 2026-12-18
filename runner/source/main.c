@@ -2,9 +2,10 @@
  *
  * It links one libretro core (today: Gambatte) straight into the program and
  * does only what VCkit needs: picture on either screen (swipe to move it, with
- * a slide), sound locked to the 3DS screen's refresh, buttons, saves in
- * RetroArch's format (so tablet sync keeps working), save states, and the
- * shared VCkit menu (menu/). How and why: docs/how-it-works.md, section 8. */
+ * a slide), sound locked to the 3DS screen's refresh, buttons, and saves in
+ * RetroArch's format (so tablet sync keeps working). The VCkit menu (menu/)
+ * is left out until the core runs smoothly: a tap just pauses (0.1.2).
+ * How and why: docs/how-it-works.md, section 8. */
 #include <3ds.h>
 #include <citro2d.h>
 #include <dirent.h>
@@ -14,9 +15,8 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include "libretro.h"
-#include "../../menu/vckit_menu.h"
 
-/* The default 32 KB stack is tight for the menu's drawing code */
+/* Room for the core and, later, the menu's drawing code */
 u32 __stacksize__ = 256 * 1024;
 
 /* ---------- Paths ---------- */
@@ -40,11 +40,6 @@ static C3D_Tex game_tex;
 static u16 *game_linear;
 static Tex3DS_SubTexture game_sub;
 static unsigned game_w = 160, game_h = 144;
-/* The menu's picture, the same way (320x240 into a 512x256 texture) */
-static C3D_Tex menu_tex;
-static u16 *menu_linear;
-static const Tex3DS_SubTexture menu_sub = { 320, 240, 0.0f, 1.0f, 320.0f / 512.0f, 1.0f - 240.0f / 256.0f };
-
 #define TEX_FLAGS (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(1) | GX_TRANSFER_RAW_COPY(0) | \
       GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB565) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) | \
       GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
@@ -73,16 +68,15 @@ static size_t staged;
 static bool  audio_ok;
 static float audio_base_rate, core_fps = 59.7275f;
 static float volume = 1.0f;
+static int audio_dry_count, audio_queue_now; /* for the measurements */
+static u64 upload_ticks; /* time spent handing the picture to the GPU, this frame */
 
 /* ---------- Input and state ---------- */
 static u32 pad_mask;
 static bool quit_requested;
-static u64  fps_t0;
 static int  fps_frames;
-static float fps_value;
 static bool show_fps = true;   /* test builds: always on */
-static int  scaling_fit = 1, bilinear;
-static char log_line[128];
+static int  scaling_fit = 1;
 
 /* ---------- Core options ---------- */
 /* What the core is told when it asks for a setting. NULL: its own default. */
@@ -265,9 +259,13 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
       memcpy(game_linear + y * 256, (const u8*)data + y * pitch, w * 2);
    game_w = w;
    game_h = h;
-   GSPGPU_FlushDataCache(game_linear, 256 * 256 * 2);
-   C3D_SyncDisplayTransfer((u32*)game_linear, GX_BUFFER_DIM(256, 256),
-         (u32*)game_tex.data, GX_BUFFER_DIM(256, 256), TEX_FLAGS);
+   {
+      u64 t0 = svcGetSystemTick();
+      GSPGPU_FlushDataCache(game_linear, 256 * 256 * 2);
+      C3D_SyncDisplayTransfer((u32*)game_linear, GX_BUFFER_DIM(256, 256),
+            (u32*)game_tex.data, GX_BUFFER_DIM(256, 256), TEX_FLAGS);
+      upload_ticks += svcGetSystemTick() - t0;
+   }
    game_sub.width  = w;
    game_sub.height = h;
    game_sub.left   = 0.0f;
@@ -356,6 +354,7 @@ static void audio_push(void)
     * so the queue refills instead of crackling */
    if (queued == 0 && free_buf)
    {
+      audio_dry_count++;
       memset(free_buf->data_pcm16, 0, staged * 4);
       free_buf->nsamples = staged;
       DSP_FlushDataCache(free_buf->data_pcm16, staged * 4);
@@ -390,6 +389,7 @@ static void audio_push(void)
       if (adj < 0.995f) adj = 0.995f;
       ndspChnSetRate(0, audio_base_rate * adj);
    }
+   audio_queue_now = queued;
    staged = 0;
 }
 
@@ -439,154 +439,6 @@ static void saves_write(bool force)
       write_file(rtc_path, rtc, rn);
 }
 
-/* ---------- Save states, for the menu ---------- */
-#define PIC_W 160
-#define PIC_H 144
-static u16 slot_pic[VKM_SLOTS][PIC_W * PIC_H];
-static bool slot_used[VKM_SLOTS];
-static char slot_date[VKM_SLOTS][32];
-
-static void state_path(char *out, size_t len, int slot, const char *ext)
-{
-   snprintf(out, len, "%s/state%d.%s", game_dir, slot + 1, ext);
-}
-
-static void slots_scan(void)
-{
-   int i;
-   for (i = 0; i < VKM_SLOTS; i++)
-   {
-      char p[300];
-      struct stat st;
-      state_path(p, sizeof(p), i, "state");
-      slot_used[i] = stat(p, &st) == 0;
-      if (slot_used[i])
-      {
-         struct tm *t = localtime(&st.st_mtime);
-         strftime(slot_date[i], sizeof(slot_date[i]), "%m/%d/%Y  %H:%M", t);
-         state_path(p, sizeof(p), i, "pic");
-         if (read_file(p, slot_pic[i], sizeof(slot_pic[i])) != sizeof(slot_pic[i]))
-            memset(slot_pic[i], 0, sizeof(slot_pic[i]));
-      }
-   }
-}
-
-static void host_save_state(void *ud, int slot)
-{
-   char p[300];
-   size_t n = retro_serialize_size();
-   void *buf = malloc(n);
-   unsigned y;
-   (void)ud;
-   if (!buf)
-      return;
-   if (retro_serialize(buf, n))
-   {
-      state_path(p, sizeof(p), slot, "state");
-      write_file(p, buf, n);
-      /* The picture: the game's last frame, rows top to bottom */
-      for (y = 0; y < PIC_H; y++)
-         memcpy(slot_pic[slot] + y * PIC_W, game_linear + y * 256, PIC_W * 2);
-      state_path(p, sizeof(p), slot, "pic");
-      write_file(p, slot_pic[slot], sizeof(slot_pic[slot]));
-   }
-   free(buf);
-   slots_scan();
-}
-
-static void host_load_state(void *ud, int slot)
-{
-   char p[300];
-   size_t n;
-   void *buf;
-   (void)ud;
-   state_path(p, sizeof(p), slot, "state");
-   if ((buf = read_whole(p, &n)))
-   {
-      retro_unserialize(buf, n);
-      free(buf);
-   }
-}
-
-static bool host_slot_info(void *ud, int slot, char *date, int len,
-      const uint16_t **pic, int *w, int *h)
-{
-   (void)ud;
-   if (!slot_used[slot])
-      return false;
-   snprintf(date, len, "%s", slot_date[slot]);
-   *pic = slot_pic[slot];
-   *w   = PIC_W;
-   *h   = PIC_H;
-   return true;
-}
-
-/* ---------- Menu ---------- */
-static void move_game(int to_bottom);
-
-static void host_resume(void *ud)
-{
-   (void)ud;
-   if (audio_ok)
-      ndspChnSetPaused(0, false);
-}
-static void host_reset(void *ud) { (void)ud; retro_reset(); }
-static void host_quit(void *ud)  { (void)ud; quit_requested = true; }
-
-/* Settings that act now; the rest are kept in menu.cfg for later builds */
-static void apply_setting(const char *key, int v)
-{
-   if (!strcmp(key, "screen"))
-      move_game(v == 1);
-   else if (!strcmp(key, "scaling"))
-      scaling_fit = v == 1;
-   else if (!strcmp(key, "smooth"))
-   {
-      bilinear = v == 1;
-      C3D_TexSetFilter(&game_tex, bilinear ? GPU_LINEAR : GPU_NEAREST,
-            bilinear ? GPU_LINEAR : GPU_NEAREST);
-   }
-   else if (!strcmp(key, "volume"))
-   {
-      static const float vols[] = { 0.5f, 0.75f, 1.0f, 1.25f, 1.5f };
-      volume = vols[v];
-   }
-   else if (!strcmp(key, "gb_colors"))
-   {
-      static const char *vals[] = { "GBC", "SGB", "disabled" };
-      opt_colorization = vals[v];
-      options_changed  = true;
-   }
-   else if (!strcmp(key, "blend"))
-   {
-      opt_mix_frames  = v ? "mix" : "disabled";
-      options_changed = true;
-   }
-   else if (!strcmp(key, "colorfix"))
-   {
-      static const char *vals[] = { "GBC only", "always", "disabled" };
-      opt_colorfix    = vals[v];
-      options_changed = true;
-   }
-}
-
-static void host_setting_changed(void *ud, const char *key, int value)
-{
-   (void)ud;
-   apply_setting(key, value);
-}
-
-static void menu_upload(void)
-{
-   const uint16_t *px = vkm_pixels();
-   int y;
-   for (y = 0; y < VKM_HEIGHT; y++)
-      memcpy(menu_linear + y * 512, px + y * VKM_WIDTH, VKM_WIDTH * 2);
-   GSPGPU_FlushDataCache(menu_linear, 512 * 256 * 2);
-   C3D_SyncDisplayTransfer((u32*)menu_linear, GX_BUFFER_DIM(512, 256),
-         (u32*)menu_tex.data, GX_BUFFER_DIM(512, 256), TEX_FLAGS);
-}
-
 /* ---------- Moving the game between screens ---------- */
 static void move_game(int to_bottom)
 {
@@ -619,7 +471,62 @@ static void slide_update(void)
    }
 }
 
+/* ---------- Measuring (test builds) ---------- */
+/* Shown on the top screen once a second, to find what costs time:
+ *   core  = the emulator's own work for one frame (avg / worst, ms)
+ *   gpu   = of that, waiting for the GPU to take the picture (avg / worst)
+ *   draw  = everything else in the loop before waiting for the screen
+ *   miss  = frames that took longer than one screen refresh (a stutter each)
+ *   dry   = times the sound queue ran empty (a crackle each)
+ *   queue = sound buffers waiting (target 4) */
+#define TICKS_PER_MS (SYSCLOCK_ARM11 / 1000.0f)
+static struct { float core_sum, core_max, up_sum, up_max, draw_sum, draw_max; int frames, missed, dry, queue; } diag;
+static char diag_line[160];
+static u64 diag_t0, loop_prev;
+
+static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
+{
+   float core = (t_core - t_start) / TICKS_PER_MS;
+   float draw = (t_end - t_core) / TICKS_PER_MS;
+   float up   = upload_ticks / TICKS_PER_MS;
+   upload_ticks = 0;
+   diag.up_sum += up;
+   if (up > diag.up_max) diag.up_max = up;
+   diag.core_sum += core;
+   diag.draw_sum += draw;
+   if (core > diag.core_max) diag.core_max = core;
+   if (draw > diag.draw_max) diag.draw_max = draw;
+   /* Loop start to loop start longer than 1.5 refreshes: a refresh was missed */
+   if (loop_prev && (t_start - loop_prev) / TICKS_PER_MS > 1.5f * 1000.0f / SCREEN_HZ)
+      diag.missed++;
+   loop_prev = t_start;
+   diag.frames++;
+   if (osGetTime() - diag_t0 >= 1000)
+   {
+      snprintf(diag_line, sizeof(diag_line),
+            "%d FPS  core %.1f/%.1f ms (gpu %.1f/%.1f)  other %.1f/%.1f\nmissed %d  sound dry %d  queue %d%s",
+            diag.frames, diag.core_sum / diag.frames, diag.core_max,
+            diag.up_sum / diag.frames, diag.up_max,
+            diag.draw_sum / diag.frames, diag.draw_max, diag.missed,
+            audio_dry_count, audio_queue_now, audio_ok ? "" : "  NO SOUND: run DSP1 once");
+      memset(&diag, 0, sizeof(diag));
+      audio_dry_count = 0;
+      diag_t0 = osGetTime();
+   }
+}
+
 /* ---------- Drawing ---------- */
+/* Fixed words are laid out once at the start, not every frame */
+static C2D_TextBuf static_buf;
+static C2D_Text txt_top_hint, txt_top_hint2, txt_bot_hint, txt_bot_hint2;
+static C2D_Text txt_paused, txt_paused2, txt_paused3;
+
+static void text_once(C2D_Text *t, const char *s)
+{
+   C2D_TextParse(t, static_buf, s);
+   C2D_TextOptimize(t);
+}
+
 static void game_size(float *w, float *h)
 {
    float s = (float)SCR_H / game_h;
@@ -641,64 +548,64 @@ static void draw_game(int screen_w, float offset)
          NULL, w / game_w, h / game_h);
 }
 
-static void draw_text(float x, float y, float size, u32 color, const char *s)
+static void draw_centered(const C2D_Text *t, float x, float y, float size, u32 color)
 {
-   C2D_Text t;
-   C2D_TextParse(&t, text_buf, s);
-   C2D_TextOptimize(&t);
-   C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, x, y, 0.6f, size, size, color);
+   C2D_DrawText(t, C2D_WithColor | C2D_AlignCenter, x, y, 0.6f, size, size, color);
 }
 
-static void draw_frame(bool menu_open)
+static void draw_frame(bool paused)
 {
-   char line[64];
+   static char shown_line[160];
+   static C2D_Text txt_diag;
    u32 white = C2D_Color32(240, 240, 240, 255);
    u32 dim   = C2D_Color32(140, 145, 155, 255);
    bool sliding = slide > 0.0f && slide < 1.0f;
 
-   C2D_TextBufClear(text_buf);
+   /* The numbers change once a second: laid out again only then */
+   if (strcmp(shown_line, diag_line))
+   {
+      snprintf(shown_line, sizeof(shown_line), "%s", diag_line);
+      C2D_TextBufClear(text_buf);
+      C2D_TextParse(&txt_diag, text_buf, shown_line);
+      C2D_TextOptimize(&txt_diag);
+   }
+
    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 
    /* Top screen: the game slides down off it as slide goes 0 -> 1 */
    C2D_TargetClear(top_target, C2D_Color32(0, 0, 0, 255));
    C2D_SceneBegin(top_target);
-   if (menu_open && game_on_bottom && !sliding)
-      draw_game(TOP_W, 0.0f); /* the menu takes the bottom: the paused game shows here */
+   if (paused && game_on_bottom && !sliding)
+      draw_game(TOP_W, 0.0f); /* the pause screen takes the bottom: the game shows here */
    else
       draw_game(TOP_W, slide * SCR_H);
-   if (!menu_open && slide >= 1.0f)
+   if (!paused && slide >= 1.0f)
    {
-      draw_text(TOP_W / 2.0f, 100, 0.6f, dim, "Swipe up on the bottom screen to play up here");
-      draw_text(TOP_W / 2.0f, 125, 0.5f, dim, "Tap the bottom screen for the menu");
+      draw_centered(&txt_top_hint, TOP_W / 2.0f, 100, 0.6f, dim);
+      draw_centered(&txt_top_hint2, TOP_W / 2.0f, 125, 0.5f, dim);
    }
-   if (show_fps)
+   if (show_fps && shown_line[0])
    {
-      snprintf(line, sizeof(line), "%.1f FPS%s", fps_value, audio_ok ? "" : "  (no sound: run DSP1 once)");
-      C2D_DrawRectSolid(0, 0, 0.55f, 200, 18, C2D_Color32(0, 0, 0, 160));
-      {
-         C2D_Text t;
-         C2D_TextParse(&t, text_buf, line);
-         C2D_DrawText(&t, C2D_WithColor, 4, 1, 0.6f, 0.5f, 0.5f, white);
-      }
+      C2D_DrawRectSolid(0, 0, 0.55f, TOP_W, 30, C2D_Color32(0, 0, 0, 170));
+      C2D_DrawText(&txt_diag, C2D_WithColor, 4, 1, 0.6f, 0.45f, 0.45f, white);
    }
-   if (log_line[0])
-      draw_text(TOP_W / 2.0f, 210, 0.5f, white, log_line);
 
    /* Bottom screen: the game slides in from above */
    C2D_TargetClear(bot_target, C2D_Color32(0, 0, 0, 255));
    C2D_SceneBegin(bot_target);
-   if (menu_open)
+   if (paused)
    {
-      C2D_Image img = { &menu_tex, &menu_sub };
-      C2D_DrawImageAt(img, 0, 0, 0.5f, NULL, 1.0f, 1.0f);
+      draw_centered(&txt_paused, BOT_W / 2.0f, 80, 0.8f, white);
+      draw_centered(&txt_paused2, BOT_W / 2.0f, 120, 0.5f, dim);
+      draw_centered(&txt_paused3, BOT_W / 2.0f, 145, 0.5f, dim);
    }
    else
    {
       draw_game(BOT_W, (slide - 1.0f) * SCR_H);
       if (slide <= 0.0f)
       {
-         draw_text(BOT_W / 2.0f, 95, 0.6f, dim, "Swipe down to play on this screen");
-         draw_text(BOT_W / 2.0f, 120, 0.5f, dim, "Tap for the menu");
+         draw_centered(&txt_bot_hint, BOT_W / 2.0f, 95, 0.6f, dim);
+         draw_centered(&txt_bot_hint2, BOT_W / 2.0f, 120, 0.5f, dim);
       }
    }
    C3D_FrameEnd(0);
@@ -720,33 +627,48 @@ static u32 read_pad(u32 held)
    return m;
 }
 
-static u32 menu_buttons(u32 held)
+/* A touch while the game runs: a tap, or a swipe up or down (finger moved
+ * 50+ pixels). The same rule the VCkit menu library uses. */
+enum { GESTURE_NONE, GESTURE_TAP, GESTURE_UP, GESTURE_DOWN };
+static int gesture_update(bool touching, int ty)
 {
-   u32 b = 0;
-   if (held & KEY_UP)    b |= VKM_BTN_UP;
-   if (held & KEY_DOWN)  b |= VKM_BTN_DOWN;
-   if (held & KEY_LEFT)  b |= VKM_BTN_LEFT;
-   if (held & KEY_RIGHT) b |= VKM_BTN_RIGHT;
-   if (held & KEY_A)     b |= VKM_BTN_A;
-   if (held & KEY_B)     b |= VKM_BTN_B;
-   return b;
+   static bool down;
+   static int y0, y1;
+   if (touching)
+   {
+      if (!down)
+      {
+         down = true;
+         y0 = ty;
+      }
+      y1 = ty;
+      return GESTURE_NONE;
+   }
+   if (!down)
+      return GESTURE_NONE;
+   down = false;
+   if (y1 - y0 <= -50) return GESTURE_UP;
+   if (y1 - y0 >= 50)  return GESTURE_DOWN;
+   return GESTURE_TAP;
 }
 
 /* ---------- Start and main loop ---------- */
 static void fail(const char *msg)
 {
-   /* A screen that says what went wrong, until HOME or START */
+   C2D_Text a, b;
+   C2D_TextBufClear(text_buf);
+   C2D_TextParse(&a, text_buf, msg);
+   C2D_TextParse(&b, text_buf, "Press START to close");
    while (aptMainLoop())
    {
       hidScanInput();
       if (hidKeysDown() & KEY_START)
          break;
-      C2D_TextBufClear(text_buf);
       C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
       C2D_TargetClear(top_target, C2D_Color32(0, 0, 0, 255));
       C2D_SceneBegin(top_target);
-      draw_text(TOP_W / 2.0f, 100, 0.6f, C2D_Color32(240, 240, 240, 255), msg);
-      draw_text(TOP_W / 2.0f, 130, 0.5f, C2D_Color32(140, 145, 155, 255), "Press START to close");
+      draw_centered(&a, TOP_W / 2.0f, 100, 0.6f, C2D_Color32(240, 240, 240, 255));
+      draw_centered(&b, TOP_W / 2.0f, 130, 0.5f, C2D_Color32(140, 145, 155, 255));
       C2D_TargetClear(bot_target, C2D_Color32(0, 0, 0, 255));
       C3D_FrameEnd(0);
    }
@@ -755,11 +677,10 @@ static void fail(const char *msg)
 int main(void)
 {
    struct retro_game_info info;
-   vkm_host host;
-   void *rom;
+   void *rom = NULL;
    size_t rom_len;
    u64 tid = 0;
-   int i;
+   bool paused = false;
    FILE *f;
 
    gfxInitDefault();
@@ -770,15 +691,20 @@ int main(void)
    C2D_Prepare();
    top_target = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
    bot_target = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
-   text_buf   = C2D_TextBufNew(512);
+   text_buf   = C2D_TextBufNew(256);
+   static_buf = C2D_TextBufNew(512);
+   text_once(&txt_top_hint,  "Swipe up on the bottom screen to play up here");
+   text_once(&txt_top_hint2, "Tap the bottom screen to pause");
+   text_once(&txt_bot_hint,  "Swipe down to play on this screen");
+   text_once(&txt_bot_hint2, "Tap to pause");
+   text_once(&txt_paused,    "Paused");
+   text_once(&txt_paused2,   "Tap to carry on");
+   text_once(&txt_paused3,   "START + SELECT: save and quit");
 
    C3D_TexInit(&game_tex, 256, 256, GPU_RGB565);
    C3D_TexSetFilter(&game_tex, GPU_NEAREST, GPU_NEAREST);
    game_linear = (u16*)linearAlloc(256 * 256 * 2);
    memset(game_linear, 0, 256 * 256 * 2);
-   C3D_TexInit(&menu_tex, 512, 256, GPU_RGB565);
-   C3D_TexSetFilter(&menu_tex, GPU_NEAREST, GPU_NEAREST);
-   menu_linear = (u16*)linearAlloc(512 * 256 * 2);
    game_sub.width = 160; game_sub.height = 144;
    game_sub.top = 1.0f; game_sub.right = 160 / 256.0f; game_sub.bottom = 1.0f - 144 / 256.0f;
 
@@ -806,26 +732,6 @@ int main(void)
       slide = slide_from = slide_to = game_on_bottom ? 1.0f : 0.0f;
    }
 
-   /* The menu; its saved settings are applied before the game starts */
-   memset(&host, 0, sizeof(host));
-   host.resume          = host_resume;
-   host.save_state      = host_save_state;
-   host.load_state      = host_load_state;
-   host.reset           = host_reset;
-   host.quit            = host_quit;
-   host.setting_changed = host_setting_changed;
-   host.slot_info       = host_slot_info;
-   {
-      char cfg[300];
-      snprintf(cfg, sizeof(cfg), "%s/menu.cfg", game_dir);
-      vkm_init(&host, VKM_SYS_GB, game_name, cfg);
-   }
-   for (i = 0; i < vkm_settings_count; i++)
-      if (strcmp(vkm_settings[i].key, "screen") && (vkm_settings[i].systems & VKM_SYS_GB))
-         apply_setting(vkm_settings[i].key, vkm_get(vkm_settings[i].key));
-   options_changed = false;
-   slots_scan();
-
    retro_set_environment(environment);
    retro_set_video_refresh(video_refresh);
    retro_set_audio_sample(audio_sample);
@@ -850,78 +756,58 @@ int main(void)
    }
    saves_load();
    audio_init();
-   fps_t0 = osGetTime();
+   diag_t0 = osGetTime();
 
    while (aptMainLoop() && !quit_requested)
    {
-      u32 held, down;
+      u32 held;
       touchPosition touch;
-      bool touching;
+      u64 t_start = svcGetSystemTick(), t_core;
 
       hidScanInput();
       held = hidKeysHeld();
-      down = hidKeysDown();
       hidTouchRead(&touch);
-      touching = (held & KEY_TOUCH) != 0;
 
-      if (vkm_is_open())
+      switch (gesture_update((held & KEY_TOUCH) != 0, touch.py))
       {
-         vkm_frame((u32)osGetTime(), touching, touch.px, touch.py, menu_buttons(held));
-         if (vkm_is_open())
-            menu_upload();
+         case GESTURE_TAP:
+            paused = !paused;
+            if (audio_ok)
+               ndspChnSetPaused(0, paused);
+            break;
+         case GESTURE_DOWN: if (!paused) move_game(1); break;
+         case GESTURE_UP:   if (!paused) move_game(0); break;
+         default: break;
       }
-      else
+      if (paused && (held & KEY_START) && (held & KEY_SELECT))
+         quit_requested = true;
+
+      if (!paused)
       {
-         switch (vkm_gesture_update(touching, touch.px, touch.py))
-         {
-            case VKM_GESTURE_TAP:
-               if (audio_ok)
-                  ndspChnSetPaused(0, true);
-               slots_scan();
-               vkm_open();
-               vkm_frame((u32)osGetTime(), false, 0, 0, 0);
-               menu_upload();
-               break;
-            case VKM_GESTURE_SWIPE_DOWN: move_game(1); break;
-            case VKM_GESTURE_SWIPE_UP:   move_game(0); break;
-            default: break;
-         }
-         if (!vkm_is_open())
-         {
-            /* While a finger is on the screen the game still gets its buttons */
-            pad_mask = read_pad(held);
-            retro_run();
-            audio_push();
-            if (++fps_frames % 600 == 0)
-               saves_write(false); /* about every 10 seconds, only if changed */
-         }
+         pad_mask = read_pad(held);
+         retro_run();
       }
-      (void)down;
+      t_core = svcGetSystemTick();
+      if (!paused)
+      {
+         audio_push();
+         if (++fps_frames % 600 == 0)
+            saves_write(false); /* about every 10 seconds, only if changed */
+      }
       slide_update();
-      draw_frame(vkm_is_open());
-
-      /* Frames drawn per second, over the last second */
-      {
-         u64 now = osGetTime();
-         static int counted;
-         counted++;
-         if (now - fps_t0 >= 1000)
-         {
-            fps_value = counted * 1000.0f / (float)(now - fps_t0);
-            counted   = 0;
-            fps_t0    = now;
-         }
-      }
+      diag_frame(t_start, t_core, svcGetSystemTick());
+      draw_frame(paused);
    }
 
    saves_write(true);
    retro_unload_game();
    retro_deinit();
-   free(rom);
    if (audio_ok)
       ndspExit();
 out:
+   free(rom);
    C2D_TextBufDelete(text_buf);
+   C2D_TextBufDelete(static_buf);
    C2D_Fini();
    C3D_Fini();
    romfsExit();

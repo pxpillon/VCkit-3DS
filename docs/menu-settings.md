@@ -36,7 +36,10 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
 
 - **SNES only:** game on the bottom screen (`GameScreen`), crop / overscan, scanlines, frame skip, force 60 FPS, palette fix, Mode 7 filter,
   enhanced resolution (512px), MSU-1 volume, RetroAchievements, themes/fonts.
-- **Game Boy only (Gambatte):** GB colours/palette, GBC colour correction (left at default), frame
+- **Game Boy only (Gambatte):** GB colorization (`gambatte_gb_colorization`: "GBC" = the palette a real
+  Game Boy Color picks for that game, e.g. red for Pokémon Red; "SGB" = that game's Super Game Boy
+  palette, one fixed palette only, no borders or per-screen colours: Gambatte doesn't emulate the
+  SGB itself. Default GBC, Roxy 2026-12-18; Gambatte's own default is off), GBC colour correction (left at default), frame
   blending (`gambatte_mix_frames`), hardware mode (GB/GBC/GBA), boot logo, link cable.
 - **Leave out of the menu:** RetroArch's 3DS bottom-screen touch menu (it crashed once), rewind
   (too slow on an o3ds), shaders (the 3DS has none), updater, file browser.

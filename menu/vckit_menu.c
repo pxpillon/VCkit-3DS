@@ -24,7 +24,7 @@ const vkm_setting vkm_settings[] = {
    { "crop",       "Crop edges",         "SNES",        VKM_SYS_SNES, { "Off", "On" }, 0 },
    { "frameskip",  "Frame skip",         "SNES",        VKM_SYS_SNES, { "Off", "1", "2" }, 0 },
    { "mode7",      "Smooth Mode 7",      "SNES",        VKM_SYS_SNES, { "Off", "On" }, 0 },
-   { "gb_colors",  "GB colours",         "Game Boy",    VKM_SYS_GB, { "Green", "Grey", "GBC style" }, 0 },
+   { "gb_colors",  "GB colorization",    "Game Boy",    VKM_SYS_GB, { "GBC (per game)", "SGB (per game)", "Off" }, 0 },
    { "blend",      "Frame blending",     "Game Boy",    VKM_SYS_GB, { "Off", "On" }, 0 },
    { "colorfix",   "Colour correction",  "Game Boy",    VKM_SYS_GB, { "GBC games", "Always", "Off" }, 0 },
 };

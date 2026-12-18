@@ -8,7 +8,7 @@ each game gets its own icon, banner, name, settings and save, and installs to th
 - `proof/`: how the emulator template and Android tools are built
 
 Docs:
-- [How it works (code guide)](docs/how-it-works.md): what each part does and why
+- [How it works (code guide)](docs/how-it-works.md) · [Handoff](docs/handoff.md): what each part does and why
 - [Research notes](docs/research.md): what other tools do, sources, test results
 - [App signing](docs/signing.md)
 

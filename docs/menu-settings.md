@@ -44,8 +44,13 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
 - **Game Boy colours, planned (Roxy, 2026-12-18; not built, the menu comes first):**
   - The menu offers the colour palettes per game: Gambatte's built-in ones (`gambatte_gb_colorization`
     "internal": the GB / GBC / SGB named palettes, e.g. "GBC - Blue", "SGB - 1A") and custom ones.
-  - **Super Game Boy mode** can be switched off per game in favour of a palette (core option `gambatte_sgb`
-    already takes `disabled`; it applies when the game starts, so switching it restarts the game).
+  - **One "Colours" setting, no separate console setting (Roxy, 2026-12-18):** SGB / GBC / GB in one toggle.
+    SGB = Super Game Boy colours; GBC = the game's own GBC colours (GBC-mode games) or the GBC palette (GB
+    games); GB = the original grey shades (plus the palettes above). Instant where the console stays the same:
+    for SGB games, keep the SGB running in the background from the start (a game only looks for an SGB at
+    boot), so SGB / GBC palette / GB just change how the frame is coloured. Only a GBC-mode game going to or
+    from SGB needs a different console, so that one step restarts the game by itself (a Game Boy Color and a
+    Game Boy are different hardware; a save state can't carry over).
   - **Palette folder, later:** Gambatte already looks for custom palettes in `<system>/palettes/`, i.e.
     `sdmc:/retroarch/cores/system/palettes/` for the runner: first `<ROM file name>.pal`, then
     `<header title>.pal`, then `default.pal` (`libretro.cpp`, the "custom" colorization). The files are text,

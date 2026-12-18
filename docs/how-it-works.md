@@ -338,14 +338,17 @@ Gambatte has no standalone 3DS app, so each game CIA is RetroArch with only the 
   - `global_core_options`, `core_options_path = "sdmc:/retroarch/vckit-core.opt"`: Gambatte's own
     settings live in VCkit's file, not in `config/Gambatte/` that a RetroArch already on the SD card uses.
   - `notification_show_autoconfig = "false"`: no "controller configured" popup; a real VC shows none.
-  - `audio_threaded_pipeline`, `audio_sink_rate_estimation`, `audio_rate_control` all `"false"`:
-    RetroArch after the stable 1.22.2 has a rewritten sound system (tens of thousands of changed lines)
-    whose new threaded path is on by default wherever the driver supports it. The 3DS `dsp` driver does;
-    the emulator falls back to `csnd`, so the problem never showed there. On Roxy's o3ds the music came
-    out off-beat and barely recognisable in every build up to 1.0.7. These keys put sound back the way
-    stable RetroArch did it. (Building stable 1.22.2 itself fails with today's libctru.) A GBAtemp user
-    saw the same: Gambatte audio broken on a nightly, fine on stable.
-    Tried and dropped: turning rate control on (1.0.7) didn't help.
+  - **Sound (still being tuned on the o3ds).** RetroArch after the stable 1.22.2 has a rewritten sound
+    system (building 1.22.2 itself fails with today's libctru). Its new threaded path is on by default
+    wherever the driver supports it: the 3DS `dsp` driver does; the emulator falls back to `csnd`, so
+    nothing showed there. A GBAtemp user saw Gambatte audio broken on a nightly and fine on stable.
+    - Up to 1.0.7 (defaults): music off-beat and barely recognisable on Roxy's o3ds, ~59 FPS.
+    - 1.0.7 also turned `audio_rate_control` on: no difference.
+    - 1.0.8, thread off: frame rate much worse (the thread had moved sound work off the main core).
+    - 1.0.9: `audio_threaded_pipeline = "true"`, `audio_sink_rate_estimation = "false"` (suspect: it
+      measures how fast the 3DS plays sound and retunes to it; a wrong reading changes the tempo),
+      `audio_fastpath_s16 = "true"` + `audio_format_negotiation = "0"` (16-bit end to end, as the 3DS
+      sound chip works, no floating-point round trip).
   - `video_3ds_display_mode = "1"`: plain 2D. RetroArch's 3DS default is 3D mode, which with the slider
     up draws every frame twice (once per eye).
   - `fps_show = "true"`: test builds only, to read the speed off a photo.

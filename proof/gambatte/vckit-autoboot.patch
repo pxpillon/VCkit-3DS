@@ -20,10 +20,10 @@ index 2dbdfb97..c00b63f3 100644
                        "ctr", sizeof(g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS]));
  
 diff --git a/os/ctr/ctr_system.c b/os/ctr/ctr_system.c
-index 73056cce..ffb5a1c4 100644
+index 73056cce..85c74735 100644
 --- a/os/ctr/ctr_system.c
 +++ b/os/ctr/ctr_system.c
-@@ -198,6 +198,89 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
+@@ -198,6 +198,94 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
  	return cmdbuf[1];
  }
  
@@ -54,14 +54,19 @@ index 73056cce..ffb5a1c4 100644
 +   fputs("audio_resampler = \"cc\"\n", f);
 +   /* A bigger sound buffer rides out short slow-downs instead of crackling. */
 +   fputs("audio_latency = \"128\"\n", f);
-+   /* RetroArch after 1.22.2 has a new sound path that runs on its own thread,
-+    * on by default wherever the driver allows it ("dsp" does; the emulator's
-+    * fallback "csnd" doesn't, so it never showed there). On the old 3DS, music came
-+    * out off-beat and hard to recognise. Back to the way stable RetroArch worked:
-+    * sound handled once a frame, no rate control, no output-rate guessing. */
-+   fputs("audio_threaded_pipeline = \"false\"\n", f);
++   /* RetroArch after 1.22.2 has a rewritten sound system. Its threaded path
++    * (on wherever the driver allows it; "dsp" does) moves sound work off the
++    * main core, which the old 3DS needs for speed: with it off (1.0.8), the
++    * frame rate dropped. But the music came out off-beat with it on. Suspect:
++    * "sink rate estimation", which measures how fast the 3DS plays sound and
++    * retunes to it; a wrong reading changes the tempo. So: thread on, that off. */
++   fputs("audio_threaded_pipeline = \"true\"\n", f);
 +   fputs("audio_sink_rate_estimation = \"false\"\n", f);
 +   fputs("audio_rate_control = \"false\"\n", f);
++   /* Work in 16-bit whole numbers end to end, as the 3DS sound chip does,
++    * instead of converting to floating point and back. */
++   fputs("audio_fastpath_s16 = \"true\"\n", f);
++   fputs("audio_format_negotiation = \"0\"\n", f);
 +   /* RetroArch's 3DS default is 3D mode: with the slider up it draws every frame
 +    * twice, once per eye, for a 2D game. 1 = plain 2D. */
 +   fputs("video_3ds_display_mode = \"1\"\n", f);
@@ -113,7 +118,7 @@ index 73056cce..ffb5a1c4 100644
  void __system_initArgv(void)
  {
     int i;
-@@ -235,9 +318,21 @@ void __system_initArgv(void)
+@@ -235,9 +323,21 @@ void __system_initArgv(void)
     }
     else
     {

@@ -35,11 +35,23 @@ android {
         jniLibs { useLegacyPackaging = true }
     }
 
+    // Release key comes from the environment (GitHub Actions secrets), never from the repo.
+    // Without it, local release builds fall back to the debug key.
+    val releaseStore = System.getenv("VCKIT_KEYSTORE")
+    signingConfigs {
+        if (releaseStore != null) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = System.getenv("VCKIT_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("VCKIT_KEY_ALIAS")
+                keyPassword = System.getenv("VCKIT_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 }

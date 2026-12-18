@@ -37,7 +37,7 @@ class CiaBuilder {
   final CiaLibrary library;
   static const _native = MethodChannel('vckit/native');
 
-  /// Bump when the bundled templates change so the copy on the device is refreshed.
+  /// Bump to force a refresh. The copy is also refreshed whenever the bundled emulator's size changes.
   static const templateVersion = '3';
 
   String? _toolDir;
@@ -50,7 +50,9 @@ class CiaBuilder {
     final support = await getApplicationSupportDirectory();
     final dir = Directory('${support.path}/templates/$name');
     final marker = File('${dir.path}/.version');
-    if (await marker.exists() && await marker.readAsString() == templateVersion) return dir;
+    final elf = await rootBundle.load('assets/templates/$name/$name.elf');
+    final stamp = '$templateVersion:${elf.lengthInBytes}';
+    if (await marker.exists() && await marker.readAsString() == stamp) return dir;
 
     if (await dir.exists()) await dir.delete(recursive: true);
     final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
@@ -61,7 +63,7 @@ class CiaBuilder {
       final data = await rootBundle.load(asset);
       await out.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
     }
-    await marker.writeAsString(templateVersion);
+    await marker.writeAsString(stamp);
     return dir;
   }
 
@@ -89,7 +91,26 @@ class CiaBuilder {
 
   /// Title ID comes from the ROM's checksum, so rebuilding the same game
   /// gives the same ID and installs over the old one as an update.
-  static int uniqueIdFor(Uint8List rom) => 0xC0000 + (getCrc32(rom) % 0x30000);
+  static int uniqueIdFor(Uint8List rom) => _baseId(getCrc32(rom));
+  static int _baseId(int crc) => 0xC0000 + (crc % 0x30000);
+
+  /// Same game (same checksum) keeps its ID. A different game that happens to land
+  /// on a taken ID moves to the next free one, so it never overwrites another game.
+  static int pickUniqueId(int crc, List<BuiltCia> existing, {String? romName}) {
+    for (final c in existing) {
+      if (c.romCrc == crc) return c.uniqueId;
+    }
+    // Builds from before checksums were saved: same ROM file name on its original ID.
+    for (final c in existing) {
+      if (c.romCrc == null && c.romName == romName && c.uniqueId == _baseId(crc)) return c.uniqueId;
+    }
+    final taken = {for (final c in existing) c.uniqueId};
+    var id = _baseId(crc);
+    while (taken.contains(id)) {
+      id = id + 1 >= 0xF0000 ? 0xC0000 : id + 1;
+    }
+    return id;
+  }
 
   /// Build number -> title version. Build 0 is 1.0.0, build 1 is 1.0.1, ...
   /// (micro goes to 15, minor to 63, as the 3DS allows).
@@ -110,7 +131,9 @@ class CiaBuilder {
     try {
       onStep?.call('Packing the game…');
       final romBytes = await req.rom.readBytes();
-      final uid = uniqueIdFor(romBytes);
+      final crc = getCrc32(romBytes);
+      final all = await library.list();
+      final uid = pickUniqueId(crc, all, romName: req.rom.romFileName);
       final romfs = Directory('${work.path}/romfs');
       await _copyDir(Directory('${tpl.path}/romfs'), romfs);
       final romName = req.rom.romFileName;
@@ -128,7 +151,7 @@ class CiaBuilder {
       ], work.path);
 
       // Each rebuild gets a higher version so the HOME Menu refreshes its cached icon.
-      final previous = (await library.list()).where((c) => c.uniqueId == uid).toList();
+      final previous = all.where((c) => c.uniqueId == uid).toList();
       final build = previous.isEmpty ? 0 : previous.map((c) => c.build).reduce((a, b) => a > b ? a : b) + 1;
       final (major, minor, micro) = versionFor(build);
 
@@ -154,7 +177,7 @@ class CiaBuilder {
       final cia = BuiltCia(
         id: id, title: req.title, subtitle: req.subtitle, publisher: req.publisher, year: req.year,
         system: req.rom.system.label, uniqueId: uid, romName: romName, builtAt: DateTime.now(),
-        build: build,
+        build: build, romCrc: crc,
       );
       await library.save(cia);
       return cia;

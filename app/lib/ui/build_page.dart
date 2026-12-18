@@ -61,12 +61,23 @@ class _BuildPageState extends State<BuildPage> {
   }
 
   Future<void> _renderArt() async {
-    final i = await ArtMaker.icon(title: title.text, custom: customIcon);
-    final b = await ArtMaker.banner(
-      title: title.text, subtitle: subtitle.text, system: widget.rom.system.fullName,
-      year: year.text, custom: customBanner,
-    );
-    if (mounted) setState(() { iconPng = i; bannerPng = b; });
+    try {
+      final i = await ArtMaker.icon(title: title.text, custom: customIcon);
+      final b = await ArtMaker.banner(
+        title: title.text, subtitle: subtitle.text, system: widget.rom.system.fullName,
+        year: year.text, custom: customBanner,
+      );
+      if (mounted) setState(() { iconPng = i; bannerPng = b; });
+    } catch (_) {
+      // A picture we can't read: drop it and fall back to the generated art.
+      customIcon = null;
+      customBanner = null;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("Couldn't read that picture. Try a PNG or JPG.")));
+      }
+      _renderArt();
+    }
   }
 
   Future<Uint8List?> _pickImage() async {

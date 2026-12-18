@@ -69,8 +69,13 @@ Future<void> pushToFbi(String threeDsIp, List<String> urls) async {
     sock.add(len.buffer.asUint8List());
     sock.add(payload);
     await sock.flush();
-    // FBI sends one byte back once it has finished downloading.
-    await sock.first.timeout(const Duration(minutes: 15), onTimeout: () => Uint8List(0));
+    // FBI sends one byte back once it has finished downloading. If it just closes
+    // the connection instead, the links were still delivered, so that counts too.
+    try {
+      await sock.first.timeout(const Duration(minutes: 15), onTimeout: () => Uint8List(0));
+    } on StateError {
+      // closed without a reply byte
+    }
   } finally {
     sock.destroy();
   }

@@ -16,6 +16,7 @@ class BuiltCia {
     required this.romName,
     required this.builtAt,
     this.build = 0,
+    this.romCrc,
   });
 
   final String id; // also the file name stem, safe for URLs
@@ -23,18 +24,20 @@ class BuiltCia {
   final int uniqueId;
   final DateTime builtAt;
   final int build; // rebuild counter, sets the title version
+  final int? romCrc; // checksum of the ROM, identifies the game
 
   String get titleIdHex => '00040000${(uniqueId << 8).toRadixString(16).padLeft(8, '0').toUpperCase()}';
 
   Map<String, dynamic> toJson() => {
         'id': id, 'title': title, 'subtitle': subtitle, 'publisher': publisher, 'year': year,
-        'system': system, 'uniqueId': uniqueId, 'romName': romName, 'builtAt': builtAt.toIso8601String(), 'build': build,
+        'system': system, 'uniqueId': uniqueId, 'romName': romName, 'builtAt': builtAt.toIso8601String(), 'build': build, 'romCrc': romCrc,
       };
 
   factory BuiltCia.fromJson(Map<String, dynamic> j) => BuiltCia(
         id: j['id'], title: j['title'], subtitle: j['subtitle'] ?? '', publisher: j['publisher'] ?? '',
         year: j['year'] ?? '', system: j['system'] ?? '', uniqueId: j['uniqueId'], romName: j['romName'] ?? '',
         builtAt: DateTime.parse(j['builtAt']), build: j['build'] ?? 0,
+        romCrc: j['romCrc'],
       );
 }
 

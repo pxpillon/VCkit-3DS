@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.0)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.1)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -433,6 +433,8 @@ inside stays MIT.
 - **Picture:** each frame the core's 160x144 picture is copied into a linear buffer and moved by the
   GPU into a tiled 256x256 texture (`C3D_SyncDisplayTransfer`), then drawn with citro2d: nearest
   filter (bilinear off by default), scaled to fit the screen height or by whole steps.
+  The transfer must not flip the rows (`GX_TRANSFER_FLIP_VERT(0)`): with the flip the picture was
+  upside down on hardware (0.1.0).
 - **Timing:** one game frame per screen refresh (`C3D_FRAME_SYNCDRAW`), like the real VC: the 3DS screen
   is ~59.83 Hz and a Game Boy ~59.73 Hz, so the game runs 0.17% fast but never drops or repeats a
   frame.

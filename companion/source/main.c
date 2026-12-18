@@ -26,6 +26,10 @@
 
 static u32* socBuffer;
 static int requests = 0;
+// Shown on screen to help when something goes wrong.
+static char lastPath[40] = "";
+static size_t lastSent = 0, lastSize = 0;
+static int lastError = 0;
 
 // ---- growing text buffer ----
 typedef struct { char* data; size_t len, cap; } Buf;
@@ -159,18 +163,42 @@ static void titlesJson(Buf* b)
 }
 
 // ---- HTTP ----
-static void sendAll(int fd, const void* p, size_t n)
+static bool sendAll(int fd, const void* p, size_t n)
 {
     const char* c = p;
+    u64 start = osGetTime();
     while (n > 0) {
-        ssize_t w = send(fd, c, n, 0);
+        // small chunks: the 3DS network buffer is small
+        ssize_t w = send(fd, c, n < 0x2000 ? n : 0x2000, 0);
         if (w < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) { svcSleepThread(1000000); continue; }
-            return;
+            if ((errno == EAGAIN || errno == EWOULDBLOCK) && osGetTime() - start < 20000) {
+                svcSleepThread(2000000);
+                continue;
+            }
+            lastError = errno;
+            return false;
         }
         c += w;
         n -= (size_t)w;
+        lastSent += (size_t)w;
     }
+    return true;
+}
+
+// Close only after the other side has everything: closing straight away can drop
+// data still waiting to go out.
+static void closeGracefully(int fd)
+{
+    shutdown(fd, SHUT_WR);
+    char junk[256];
+    u64 start = osGetTime();
+    while (osGetTime() - start < 2000) {
+        ssize_t r = recv(fd, junk, sizeof(junk), 0);
+        if (r == 0) break;
+        if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) break;
+        if (r < 0) svcSleepThread(5000000);
+    }
+    close(fd);
 }
 
 static void reply(int fd, int code, const char* type, const void* body, size_t len)
@@ -179,8 +207,10 @@ static void reply(int fd, int code, const char* type, const void* body, size_t l
     int n = snprintf(head, sizeof(head),
                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %u\r\nConnection: close\r\n\r\n",
                      code, code == 200 ? "OK" : "Not Found", type, (unsigned)len);
-    sendAll(fd, head, (size_t)n);
-    if (len) sendAll(fd, body, len);
+    lastSize = (size_t)n + len;
+    lastSent = 0;
+    lastError = 0;
+    if (sendAll(fd, head, (size_t)n) && len) sendAll(fd, body, len);
 }
 
 static void handleClient(int fd)
@@ -207,6 +237,7 @@ static void handleClient(int fd)
         return;
     }
     requests++;
+    snprintf(lastPath, sizeof(lastPath), "%s", path);
 
     if (strcmp(path, "/info") == 0) {
         char body[96];
@@ -232,6 +263,8 @@ static int openSocket(int type, int port)
 {
     int fd = socket(AF_INET, type, 0);
     if (fd < 0) return -1;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)); // reopen right after a restart
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
@@ -255,6 +288,10 @@ static void drawStatus(u32 ip, bool ok)
         printf(" Open VCkit on your tablet and\n tap \"Find my 3DS\".\n\n");
         printf(" This 3DS: \x1b[33m%s\x1b[0m\n", inet_ntoa(a));
         printf(" Requests answered: %d\n", requests);
+        if (requests)
+            printf(" Last: %s\n  sent %u of %u bytes%s\n", lastPath, (unsigned)lastSent, (unsigned)lastSize,
+                   lastError ? " (send error)" : "");
+        if (lastError) printf("  error %d\n", lastError);
     }
     printf("\n\n Press START to exit.\n");
 }
@@ -296,8 +333,11 @@ int main(void)
 
             int client = accept(http, NULL, NULL);
             if (client >= 0) {
+                // never block the app on a slow or stuck tablet
+                fcntl(client, F_SETFL, fcntl(client, F_GETFL, 0) | O_NONBLOCK);
                 handleClient(client);
-                close(client);
+                closeGracefully(client);
+                shown = -1; // redraw with the result
             }
         }
 

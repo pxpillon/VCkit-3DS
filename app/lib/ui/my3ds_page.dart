@@ -49,17 +49,21 @@ class _My3dsPageState extends State<My3dsPage> {
   Future<void> _connect(String ip, {int port = 17500, bool quiet = false}) async {
     setState(() { busy = true; if (!quiet) message = 'Connecting to $ip…'; });
     final c = LinkClient(ip, port);
+    if (!await c.ping()) {
+      if (!mounted) return;
+      setState(() { busy = false; message = quiet ? null : "Couldn't reach $ip. Is VCkit Link open on the 3DS?"; });
+      return;
+    }
     try {
-      if (!await c.ping()) throw Exception('no answer');
       final t = await c.titles();
       await AppState.instance.prefs.setString('linkIp', ip);
       if (!mounted) return;
       setState(() { link = c; titles = t; icons.clear(); busy = false; message = null; });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         busy = false;
-        message = quiet ? null : "Couldn't reach $ip. Is VCkit Link open on the 3DS?";
+        message = 'Found the 3DS at $ip, but reading its game list failed:\n$e';
       });
     }
   }
@@ -137,7 +141,7 @@ class _My3dsPageState extends State<My3dsPage> {
                 Text(link == null ? 'Not connected' : 'Connected to ${link!.ip}',
                     style: const TextStyle(fontWeight: FontWeight.bold)),
                 const SizedBox(height: 4),
-                Text(message ?? (link == null
+                SelectableText(message ?? (link == null
                     ? 'Open VCkit Link on your 3DS (same Wi-Fi), then tap Find my 3DS.'
                     : '${ours.length} VCkit games, ${others.length} other games installed.'),
                     style: const TextStyle(color: Colors.black54)),

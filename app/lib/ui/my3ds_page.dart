@@ -163,7 +163,7 @@ class _My3dsPageState extends State<My3dsPage> {
                   const SizedBox(height: 12),
                   Text(
                       linkOutdated
-                          ? 'VCkit Link on your 3DS is out of date (${installedLink!.versionText}). Update it to v${s.linkVersion}:'
+                          ? 'VCkit Link on your 3DS is out of date (${installedLink.versionText}). Update it to v${s.linkVersion}:'
                           : "No VCkit Link on your 3DS yet, or it's older than v${s.linkVersion}?",
                       style: TextStyle(color: linkOutdated ? Colors.deepOrange : Colors.black54)),
                   TextButton.icon(

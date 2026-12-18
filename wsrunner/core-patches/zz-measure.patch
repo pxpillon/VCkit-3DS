@@ -1,0 +1,139 @@
+diff --git a/mednafen/wswan/gfx.c b/mednafen/wswan/gfx.c
+index 637dcbc..2ca0ce8 100644
+--- a/mednafen/wswan/gfx.c
++++ b/mednafen/wswan/gfx.c
+@@ -345,8 +345,19 @@ static INLINE bool vckit_row_empty(const uint8 *r)
+    return !(a | b);
+ }
+ 
++/* VCkit (measure.patch): time per layer, for the debug log. Only when the
++ * runner sets vckit_lay_on (one drawn frame in 8), so the clock calls
++ * barely cost anything. [0] background, [1] foreground, [2] sprites,
++ * [3] colour pass (palette lookup into the picture). */
++extern unsigned long long (*vckit_prof_clock)(void);
++int vckit_lay_on;
++unsigned long long vckit_lay_ticks[4];
++unsigned vckit_cnt_lines_bg, vckit_cnt_lines_fg, vckit_cnt_lines_spr, vckit_cnt_spr_visits;
++#define VCKIT_MARK(i) do { if (vckit_lay_on) { unsigned long long n_ = vckit_prof_clock(); vckit_lay_ticks[i] += n_ - t_mark; t_mark = n_; } } while (0)
++
+ void wsScanline(uint16 *target, int depth)
+ {
++   unsigned long long t_mark = vckit_lay_on ? vckit_prof_clock() : 0;
+    uint32		start_tile_n,map_a,startindex,adrbuf,b1,b2,j,t,l;
+    uint8		b_bg[256];
+    uint8		b_bg_pal[256];
+@@ -373,6 +384,7 @@ void wsScanline(uint16 *target, int depth)
+ 
+    if((DispControl & 0x01) && (LayerEnabled & 0x01)) /*BG layer*/
+    {
++      vckit_cnt_lines_bg++;
+       for(t=0;t<29;t++)
+       {
+          uint32 palette;
+@@ -426,11 +438,15 @@ next_bg_tile:
+          startindex=(startindex + 1)&31;
+       } /* end for(t = 0 ... */
+    } /* End BG layer drawing */
++   VCKIT_MARK(0);
+ 
+    if((DispControl & 0x02) && (LayerEnabled & 0x02))/*FG layer*/
+    {
++      vckit_cnt_lines_fg++;
+       uint8 windowtype = DispControl&0x30;
+       bool in_window[256 + 8*2];
++      vckit_cnt_lines_spr++;
++      vckit_cnt_spr_visits += SpriteCountCache[FrameWhichActive];
+ 
+       if(windowtype)
+       {
+@@ -517,6 +533,7 @@ next_fg_tile:
+       } /* end for(t = 0 ... */
+ 
+    } /* end FG drawing */
++   VCKIT_MARK(1);
+ 
+    if((DispControl & 0x04) && SpriteCountCache[FrameWhichActive] && (LayerEnabled & 0x04))/* Sprites */
+    {
+@@ -638,6 +655,7 @@ next_fg_tile:
+       }
+ 
+    }	/* End sprite drawing */
++   VCKIT_MARK(2);
+ 
+    if(wsVMode)
+    {
+@@ -678,6 +696,7 @@ next_fg_tile:
+          } break;
+       }
+    }
++   VCKIT_MARK(3);
+ }
+ 
+ 
+diff --git a/mednafen/wswan/tcache.c b/mednafen/wswan/tcache.c
+index f76a0b6..049ce1d 100644
+--- a/mednafen/wswan/tcache.c
++++ b/mednafen/wswan/tcache.c
+@@ -97,6 +97,8 @@ void wsMakeTiles(void)
+ 
+ /* VCkit (vckit-render.patch): returns the cached row instead of copying
+  * it into wsTileRow */
++unsigned vckit_cnt_tile_decode; /* measure.patch: tile rows rebuilt in the cache */
++
+ const uint8 *wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
+ {
+    uint32		t_adr,t_index,i;
+@@ -111,6 +113,7 @@ const uint8 *wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
+       if(!wsTCacheUpdate[number])
+       {
+          wsTCacheUpdate[number]=true;
++         vckit_cnt_tile_decode++;
+          switch(wsVMode)
+          {
+             case 7:
+@@ -212,6 +215,7 @@ const uint8 *wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
+       if(!wsTCacheUpdate2[number])
+       {
+          wsTCacheUpdate2[number]=true;
++         vckit_cnt_tile_decode++;
+          switch(wsVMode)
+          {
+             case 7:
+diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
+index 6559ca1..07157b0 100644
+--- a/mednafen/wswan/v30mz.c
++++ b/mednafen/wswan/v30mz.c
+@@ -1510,9 +1510,14 @@ void v30mz_set_reg(int regnum, unsigned val)
+    }
+ }
+ 
++/* VCkit (measure.patch): counts for the debug log, read and cleared by the
++ * runner once a frame. Plain increments: cheap next to an instruction. */
++unsigned vckit_cnt_insn, vckit_cnt_halt_cycles, vckit_cnt_exec_cycles;
++
+ void v30mz_execute(int cycles)
+ {
+    v30mz_ICount += cycles;
++   vckit_cnt_exec_cycles += cycles;
+ 
+    if(InHLT)
+    {
+@@ -1522,7 +1527,10 @@ void v30mz_execute(int cycles)
+          int32 tmp = v30mz_ICount;
+ 
+          if(tmp > 0)
++         {
++            vckit_cnt_halt_cycles += tmp;
+             CLK(tmp);
++         }
+ 
+          return;
+       }
+@@ -1533,6 +1541,7 @@ void v30mz_execute(int cycles)
+ 
+       WSwan_InterruptCheck();
+ 
++      vckit_cnt_insn++;
+       DoOP(FETCHOP);
+    }
+ 

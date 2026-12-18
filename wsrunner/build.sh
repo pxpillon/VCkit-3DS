@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.1.2}"
+VERSION="${VERSION:-0.1.3}"
 # Optimisation level for the core. Its Makefile uses -O2 (plus -funroll-loops);
 # the GB runner's Gambatte ran best with -O3.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -52,6 +52,8 @@ A="$HERE/../runner/assets"
 T="$WORK/cia"; rm -rf "$T"; mkdir -p "$T/romfs/vckit"
 [ -n "$ROM" ] && cp "$ROM" "$T/romfs/vckit/" || echo "test build" > "$T/romfs/readme.txt"
 sed "s|^RomFs:.*|RomFs:\n  RootPath: $T/romfs|" "$A/app.rsf" > "$T/app.rsf"
+# 0.1.3: allow svcControlPerformanceCounter (0x3E) for the hardware counters in the log
+sed -i 's|^    OutputDebugString: 61$|    OutputDebugString: 61\n    ControlPerformanceCounter: 62|' "$T/app.rsf"
 "$BANNERTOOL" makebanner -i "$A/banner.png" -a "$A/banner.wav" -o "$T/b.bnr"
 "$BANNERTOOL" makesmdh -s "VCkit WS Test" -l "VCkit WonderSwan runner test" -p "VCkit" \
   -i "$A/icon.png" -o "$T/i.icn"

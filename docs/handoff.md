@@ -3,7 +3,7 @@
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
 Branch: `claude/dreamy-ritchie-nji41j` (has all of `claude/vigilant-dijkstra-keo4j9` plus SGB). App 0.7.3+14, VCkit Link 0.2.2,
-GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.2 (`wsrunner/`).
+GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.3 (`wsrunner/`).
 
 ## Who and how
 
@@ -36,7 +36,8 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   0.1.0 tested: menus full speed; gameplay Kerorican (colour) ~75-80% speed, Klonoa (mono) ~93%, slow motion when
   behind (fixed in 0.1.1). 0.1.1: pacing by real refreshes, direct memory access, faster line renderer, sound
   timing. 0.1.2: game list for several test games (X while paused changes game), one log + WAV per game in
-  `sdmc:/3ds/vckit/ws-logs/`. Waiting for her logs. Idea: give the GB runner the same per-game logs.
+  `sdmc:/3ds/vckit/ws-logs/`. 0.1.2 logs: game speed right, picture choppy (28-50 new pictures a second in gameplay). 0.1.3 = measuring
+  build (ARM11 hardware counters, emulator counts, time per layer); waiting for its logs. Idea: give the GB runner the same per-game logs.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

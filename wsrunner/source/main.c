@@ -94,6 +94,123 @@ static int emu_frames_sec, hidden_frames_sec;
 /* The core's sound mixing time (core-patches/timing.patch) */
 extern unsigned long long (*vckit_prof_clock)(void);
 extern unsigned long long vckit_prof_sound_ticks;
+
+#define TICKS_PER_MS (SYSCLOCK_ARM11 / 1000.0f)
+/* ---------- Measuring (0.1.3) ---------- */
+/* Counts from the core (zz-measure.patch), cleared every second */
+extern unsigned vckit_cnt_insn, vckit_cnt_halt_cycles, vckit_cnt_exec_cycles, vckit_cnt_tile_decode;
+extern unsigned vckit_cnt_lines_bg, vckit_cnt_lines_fg, vckit_cnt_lines_spr, vckit_cnt_spr_visits;
+extern int vckit_lay_on;
+extern unsigned long long vckit_lay_ticks[4];
+static int lay_frames, drawn_count;
+
+/* The ARM11's own hardware counters (CP15 performance monitor), read through
+ * the kernel (svcControlPerformanceCounter; the CIA's exheader allows SVC
+ * 0x3E). Two event counters plus the cycle counter. Each second measures
+ * one pair of events, then the next pair, so all 8 show every 4 seconds.
+ * Read before and after every WonderSwan frame and added to the drawn or
+ * hidden total: hidden frames are emulation only, so drawn minus hidden is
+ * what drawing the picture costs. */
+static bool perf_ok;
+static int  perf_pair;
+static const struct { PerfCounterEvent e[2]; const char *n[2]; } perf_pairs[4] = {
+   { { PERFCOUNTEREVT_CORE_DATA_CACHE_READ_MISS, PERFCOUNTEREVT_CORE_DATA_CACHE_WRITE_MISS },
+     { "data cache read misses", "data cache write misses" } },
+   { { PERFCOUNTEREVT_CORE_INST_CACHE_MISS, PERFCOUNTEREVT_CORE_INST_EXECUTED },
+     { "instruction cache misses", "ARM instructions" } },
+   { { PERFCOUNTEREVT_CORE_STALL_BY_LACK_OF_INST, PERFCOUNTEREVT_CORE_STALL_BY_DATA_HAZARD },
+     { "cycles waiting for instructions", "cycles waiting for data" } },
+   { { PERFCOUNTEREVT_CORE_BRANCH_MISS_PREDICTED, PERFCOUNTEREVT_CORE_MAIN_TLB_MISS },
+     { "mispredicted branches", "main TLB misses" } },
+};
+static u64 perf_sum[2][3]; /* [drawn / hidden][event 0, event 1, cycles] */
+static int perf_frames[2];
+
+static u64 perf_get(u32 reg)
+{
+   u64 v = 0;
+   if (R_FAILED(svcControlPerformanceCounter(&v, PERFCOUNTEROP_GET_VALUE, reg, 0)))
+      return 0;
+   return v;
+}
+
+static void perf_set_pair(int pair)
+{
+   u64 o;
+   svcControlPerformanceCounter(&o, PERFCOUNTEROP_SET_EVENT, PERFCOUNTERREG_CORE_COUNT_REG_0, perf_pairs[pair].e[0]);
+   svcControlPerformanceCounter(&o, PERFCOUNTEROP_SET_EVENT, PERFCOUNTERREG_CORE_COUNT_REG_1, perf_pairs[pair].e[1]);
+   perf_pair = pair;
+   memset(perf_sum, 0, sizeof(perf_sum));
+   perf_frames[0] = perf_frames[1] = 0;
+}
+
+static void perf_init(void)
+{
+   u64 o;
+   Result r = svcControlPerformanceCounter(&o, PERFCOUNTEROP_ENABLE, 0, 0);
+   if (R_FAILED(r))
+   {
+      dlog("hardware counters: not available (0x%08lX)", (unsigned long)r);
+      return;
+   }
+   svcControlPerformanceCounter(&o, PERFCOUNTEROP_SET_VIRTUAL_COUNTER_ENABLED, 1, 0);
+   svcControlPerformanceCounter(&o, PERFCOUNTEROP_SET_EVENT, PERFCOUNTERREG_CORE_CYCLE_COUNTER,
+         PERFCOUNTEREVT_CORE_CYCLE_COUNT);
+   perf_ok = true;
+   perf_set_pair(0);
+   {
+      /* How fast the cycle counter runs, to turn its counts into time */
+      u64 c0 = perf_get(PERFCOUNTERREG_CORE_CYCLE_COUNTER), t0 = svcGetSystemTick();
+      svcSleepThread(20000000);
+      dlog("hardware counters: on; cycle counter %.1f million a second (system tick %.1f million)",
+            (perf_get(PERFCOUNTERREG_CORE_CYCLE_COUNTER) - c0) / ((svcGetSystemTick() - t0) / (double)SYSCLOCK_ARM11) / 1e6,
+            SYSCLOCK_ARM11 / 1e6);
+   }
+}
+
+static void perf_read(u64 v[3])
+{
+   v[0] = perf_get(PERFCOUNTERREG_CORE_COUNT_REG_0);
+   v[1] = perf_get(PERFCOUNTERREG_CORE_COUNT_REG_1);
+   v[2] = perf_get(PERFCOUNTERREG_CORE_CYCLE_COUNTER);
+}
+
+static void measure_second(int frames)
+{
+   int shown = drawn_count;
+   if (perf_ok && (perf_frames[0] || perf_frames[1]))
+   {
+      char a[2][120];
+      int k;
+      for (k = 0; k < 2; k++)
+      {
+         double d = perf_frames[0] ? (double)perf_sum[0][k] / perf_frames[0] : 0;
+         double h = perf_frames[1] ? (double)perf_sum[1][k] / perf_frames[1] : 0;
+         snprintf(a[k], sizeof(a[k]), "%s %.0f / %.0f", perf_pairs[perf_pair].n[k], d, h);
+      }
+      dlog("hardware, per drawn / hidden WonderSwan frame: cycles %.0f / %.0f; %s; %s",
+            perf_frames[0] ? (double)perf_sum[0][2] / perf_frames[0] : 0,
+            perf_frames[1] ? (double)perf_sum[1][2] / perf_frames[1] : 0, a[0], a[1]);
+      perf_set_pair((perf_pair + 1) & 3);
+   }
+   if (frames)
+   {
+      dlog("emulated, per WonderSwan frame: %u V30 instructions, %u of %u CPU cycles halted (waiting), %.1f tile rows decoded; per drawn frame: lines with background %.0f, foreground %.0f, sprites %.0f, sprites looked at %.0f",
+            vckit_cnt_insn / frames, vckit_cnt_halt_cycles / frames, vckit_cnt_exec_cycles / frames,
+            (double)vckit_cnt_tile_decode / frames,
+            shown ? (double)vckit_cnt_lines_bg / shown : 0, shown ? (double)vckit_cnt_lines_fg / shown : 0,
+            shown ? (double)vckit_cnt_lines_spr / shown : 0, shown ? (double)vckit_cnt_spr_visits / shown : 0);
+   }
+   if (lay_frames)
+      dlog("drawing, per drawn frame (%d sampled): background %.2f ms, foreground %.2f, sprites %.2f, colour pass %.2f",
+            lay_frames, vckit_lay_ticks[0] / TICKS_PER_MS / lay_frames, vckit_lay_ticks[1] / TICKS_PER_MS / lay_frames,
+            vckit_lay_ticks[2] / TICKS_PER_MS / lay_frames, vckit_lay_ticks[3] / TICKS_PER_MS / lay_frames);
+   vckit_cnt_insn = vckit_cnt_halt_cycles = vckit_cnt_exec_cycles = vckit_cnt_tile_decode = 0;
+   vckit_cnt_lines_bg = vckit_cnt_lines_fg = vckit_cnt_lines_spr = vckit_cnt_spr_visits = 0;
+   memset(vckit_lay_ticks, 0, sizeof(vckit_lay_ticks));
+   lay_frames = 0;
+   drawn_count = 0;
+}
 static unsigned long long prof_clock(void) { return svcGetSystemTick(); }
 
 /* ---------- Sound ---------- */
@@ -911,7 +1028,6 @@ static void slide_update(void)
  *   frame = per WonderSwan frame: under 13.2 ms keeps full speed
  *           (16.7 ms a refresh / 1.26 frames)
  *   late / missed / dry / queue as in the GB runner */
-#define TICKS_PER_MS (SYSCLOCK_ARM11 / 1000.0f)
 static struct { float core_sum, core_max, up_sum, up_max, draw_sum, draw_max; int frames, missed; } diag;
 static char diag_line[200];
 static u64 diag_t0, loop_prev;
@@ -979,6 +1095,7 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
                   drawn - hid, snd, hid - snd);
       }
       vckit_prof_sound_ticks = 0;
+      measure_second(emu_frames_sec);
       if (audio_jumps || audio_clipped || audio_queue_min < 2)
          dlog("sound: %d sudden jumps, %d clipped samples, queue low point %d",
                audio_jumps, audio_clipped, audio_queue_min);
@@ -1392,11 +1509,32 @@ static void run_frames(void)
    for (i = 0; i < n; i++)
    {
       bool hidden = i < n - 1;
-      u64 t0 = svcGetSystemTick(), dt;
+      u64 t0, dt, pv0[3], pv1[3];
       if (buf_status_cb)
          buf_status_cb(true, 50, hidden); /* "sound about to run out" = skip drawing */
+      if (!hidden)
+      {
+         drawn_count++;
+         vckit_lay_on = (drawn_count & 7) == 1; /* time the layers in one drawn frame of 8 */
+      }
+      if (perf_ok)
+         perf_read(pv0);
+      t0 = svcGetSystemTick();
       retro_run();
       dt = svcGetSystemTick() - t0;
+      if (perf_ok)
+      {
+         int k;
+         perf_read(pv1);
+         for (k = 0; k < 3; k++)
+            perf_sum[hidden][k] += pv1[k] - pv0[k];
+         perf_frames[hidden]++;
+      }
+      if (vckit_lay_on)
+      {
+         lay_frames++;
+         vckit_lay_on = 0;
+      }
       emu_ticks_sec += dt;
       if (hidden)
       {
@@ -1761,6 +1899,7 @@ int main(void)
    retro_set_input_poll(input_poll);
    retro_set_input_state(input_state);
    retro_init();
+   perf_init();
    io_start();
    dlog("background writer: %s", io_thread ? "on" : "FAILED to start (writing in the game thread)");
    audio_init();

@@ -729,7 +729,7 @@ inside stays MIT.
 - Not yet: SGB sound, overlay images, aspect ratio choices, button combos, the FPS
   counter is always on in test builds.
 
-## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.2)
+## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.3)
 
 Roxy's next console after Game Boy (2026-12-19): WonderSwan ran badly in RetroArch on her o3ds. The core is
 **Beetle Cygne** (libretro/beetle-wswan-libretro, Mednafen's WonderSwan, GPLv2, plain C), pinned at commit
@@ -900,6 +900,27 @@ Found by reading the core, each checked on PC against the unpatched core before 
 - **Spikes:** a few times a minute the core takes ~22 ms per frame for a second or so (the 4-frame cap is hit,
   "behind" goes up, sound runs dry 1-5 times). These look like heavy moments in the game itself; not yet
   traced.
+
+### Measuring build (0.1.3)
+
+Why: the 0.1.1 speed patches made drawing 20-30% faster on PC but barely changed the 3DS times. The o3ds's
+ARM11 has 16 KB of data cache and no L2 cache, while the core's tables are big (the tile cache is 4 x 32 KB,
+plus a 1 MB table `tiles[256][256][2][8]` for decoding black-and-white tiles), so memory may be the real
+cost. That is a guess until measured, so this build only measures; the game runs the same (checked on PC:
+299 random-code ROMs, same picture, sound and RAM as the original core).
+
+- **Hardware counters:** the ARM11's performance monitor (two event counters and a cycle counter), read
+  through the kernel with `svcControlPerformanceCounter` (SVC 0x3E; `build.sh` adds it to the CIA's allowed
+  system calls). Read before and after every WonderSwan frame; the log gives the average per drawn and per
+  hidden frame. Each second measures one pair of events, rotating through 4 pairs: data cache read / write
+  misses, instruction cache misses / ARM instructions, cycles waiting for instructions / for data,
+  mispredicted branches / main TLB misses. At the start the log says how fast the cycle counter runs, or
+  that the counters aren't available.
+- **Emulator counts** (`core-patches/zz-measure.patch`, applied last): V30 instructions and halted cycles
+  per frame (a game that waits a lot costs less), tile rows decoded into the tile cache, and per drawn frame
+  how many lines had a background, a foreground and sprites, and how many sprites were looked at.
+- **Time per layer:** in one drawn frame of 8, `wsScanline` reads the clock between its parts: background,
+  foreground, sprites, colour pass. Sampling keeps the clock calls from slowing the game down.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

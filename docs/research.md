@@ -51,6 +51,25 @@ What already exists, and how each VCkit piece is normally done.
 - Tested in Azahar (built from source): separate folders per title ID, starting choices applied, tweak kept on
   relaunch, new choices re-applied after rebuild. Azahar draws this Snes9x garbled (known, see matbo87 README).
 
+## Save import (implemented 2026-12-18)
+
+- Format: RetroArch's Snes9x core saves `RETRO_MEMORY_SAVE_RAM` as a raw `.srm`, sized
+  `(1 << (SRAMSize + 3)) * 128` (libretro/snes9x `retro_get_memory_size`). Snes9x 3DS
+  `CMemory::LoadSRAM` uses the same size and also skips a 512-byte header. So the file moves as-is.
+  Other RetroArch cores go through the same frontend save path (likely fine, not checked one by one).
+- Snes9x 3DS reads `<RootDir>/saves/<ROM name>.srm`. RetroArch names saves after the opened
+  file (the zip's name for zipped games), so the app looks for both names.
+- Where the app looks: next to the ROM, `RetroArch/saves` (+ one level of core folders), and
+  `Android/data/com.retroarch*/files/saves` (usually unreadable on Android 11+). Manual pick always works.
+- How it lands: `romfs:/vckit/save.srm` + `save.txt` (`Stamp=` CRC). On start, if the stamp is
+  new, the save is written to a temp file, the old `.srm` and any `.auto.frz` (auto-resume state,
+  which would restore the old SRAM) are renamed `.bak`, then the temp file is moved in.
+  `vckit/<TitleID>/save.applied` records the stamp, so rebuilds with the same save never overwrite progress.
+- Azahar tests: import with backup of old save + auto state; relaunch keeps progress; rebuild with a
+  different save imports it and backs up the progress. All passed.
+- Not used: SaveSync / RetroSync (need a self-hosted server; no snes9x_3ds support). FTP push to ftpd
+  is a possible later two-way option.
+
 ## App signing (Android)
 
 - Android refuses updates signed with a different key ("App not installed").

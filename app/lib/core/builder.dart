@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'library.dart';
 import 'start_settings.dart';
 import 'roms.dart';
+import 'saves.dart';
 
 class BuildRequest {
   BuildRequest({
@@ -18,12 +19,16 @@ class BuildRequest {
     required this.iconPng,
     required this.bannerPng,
     this.start = const StartSettings(),
+    this.save,
   });
 
   final RomEntry rom;
   final String title, subtitle, publisher, year;
   final Uint8List iconPng, bannerPng;
   final StartSettings start;
+
+  /// A battery save to copy onto the 3DS the first time this build starts.
+  final Uint8List? save;
 }
 
 class BuildError implements Exception {
@@ -41,7 +46,7 @@ class CiaBuilder {
   static const _native = MethodChannel('vckit/native');
 
   /// Bump to force a refresh. The copy is also refreshed whenever the bundled emulator's size changes.
-  static const templateVersion = '3';
+  static const templateVersion = '4';
 
   String? _toolDir;
 
@@ -143,6 +148,11 @@ class CiaBuilder {
       await File('${romfs.path}/vckit/$romName').create(recursive: true).then((f) => f.writeAsBytes(romBytes));
       final defaults = req.start.toDefaultsFile();
       if (defaults != null) await File('${romfs.path}/vckit/defaults.txt').writeAsString(defaults);
+      final save = req.save;
+      if (save != null) {
+        await File('${romfs.path}/vckit/save.srm').writeAsBytes(save);
+        await File('${romfs.path}/vckit/save.txt').writeAsString('Stamp=${saveStamp(save)}\n');
+      }
 
       onStep?.call('Making icon and banner…');
       await File('${work.path}/icon.png').writeAsBytes(req.iconPng);

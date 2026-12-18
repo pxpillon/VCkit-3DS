@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -8,6 +9,7 @@ import '../app_state.dart';
 import '../core/art.dart';
 import '../core/builder.dart';
 import '../core/roms.dart';
+import '../core/saves.dart';
 import '../core/start_settings.dart';
 import 'send_page.dart';
 
@@ -30,6 +32,9 @@ class _BuildPageState extends State<BuildPage> {
   Timer? _debounce;
   int? gameScreen, stretch, filter;
   bool building = false;
+  List<SaveFile> foundSaves = [];
+  Uint8List? save;
+  String? saveName, saveWarning;
   String step = '';
 
   @override
@@ -49,7 +54,35 @@ class _BuildPageState extends State<BuildPage> {
       c.addListener(_scheduleArt);
     }
     _renderArt();
+    findSaves(widget.rom).then((f) { if (mounted) setState(() => foundSaves = f); });
   }
+
+  void _useSave(Uint8List bytes, String name) {
+    final warning = checkSnesSave(bytes);
+    if (bytes.isEmpty || (warning != null && bytes.length > 0x20000 + 512)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(warning ?? 'Not a save file.')));
+      return;
+    }
+    setState(() { save = bytes; saveName = name; saveWarning = warning; });
+  }
+
+  Future<void> _pickSave() async {
+    final f = await FilePicker.pickFile(dialogTitle: 'Choose a save file (.srm)');
+    if (f == null) return;
+    _useSave(await f.readAsBytes(), f.name);
+  }
+
+  Future<void> _useFound(SaveFile f) async {
+    try {
+      _useSave(await File(f.path).readAsBytes(), f.name);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Couldn't read that save.")));
+      }
+    }
+  }
+
+  String _date(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   @override
   void dispose() {
@@ -99,6 +132,7 @@ class _BuildPageState extends State<BuildPage> {
           rom: widget.rom, title: title.text.trim(), subtitle: subtitle.text.trim(),
           publisher: publisher.text.trim(), year: year.text.trim(), iconPng: iconPng!, bannerPng: bannerPng!,
           start: StartSettings(gameScreen: gameScreen, stretch: stretch, filter: filter),
+          save: save,
         ),
         onStep: (t) { if (mounted) setState(() => step = t); },
       );
@@ -195,6 +229,38 @@ class _BuildPageState extends State<BuildPage> {
                 _choice('Screen', StartSettings.screens, gameScreen, (v) => setState(() => gameScreen = v)),
                 _choice('Stretch', StartSettings.stretches, stretch, (v) => setState(() => stretch = v)),
                 _choice('Filter', StartSettings.filters, filter, (v) => setState(() => filter = v)),
+              ]),
+            ),
+          ),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Bring a save', style: TextStyle(fontWeight: FontWeight.bold)),
+                const Text('Optional. A save from RetroArch or another emulator (.srm) is copied onto the 3DS '
+                    'the first time this build starts. A save already on the 3DS is kept as a .bak backup.',
+                    style: TextStyle(color: Colors.black54)),
+                const SizedBox(height: 10),
+                if (save != null) ...[
+                  Row(children: [
+                    const Icon(Icons.save, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text('Using $saveName (${(save!.length / 1024).toStringAsFixed(1)} KB)')),
+                    TextButton(onPressed: () => setState(() { save = null; saveName = null; saveWarning = null; }),
+                        child: const Text('Remove')),
+                  ]),
+                  if (saveWarning != null) Text(saveWarning!, style: const TextStyle(color: Colors.deepOrange)),
+                ] else
+                  for (final f in foundSaves.take(3))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(children: [
+                        Expanded(child: Text('Found: ${f.name}\nin ${f.folder}, ${_date(f.modified)}')),
+                        OutlinedButton(onPressed: () => _useFound(f), child: const Text('Use')),
+                      ]),
+                    ),
+                if (save == null)
+                  TextButton.icon(onPressed: _pickSave, icon: const Icon(Icons.folder_open), label: const Text('Pick a save file')),
               ]),
             ),
           ),

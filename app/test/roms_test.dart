@@ -1,9 +1,11 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vckit/core/saves.dart';
 import 'package:vckit/core/builder.dart';
 import 'package:vckit/core/library.dart';
 import 'package:vckit/core/roms.dart';
 import 'package:vckit/core/start_settings.dart';
-import 'dart:typed_data';
 
 void main() {
   test('ROM file names become clean titles', () {
@@ -57,5 +59,17 @@ void main() {
     expect(const StartSettings(gameScreen: 1, stretch: 3).toDefaultsFile(), a); // same choices, same stamp
     expect(const StartSettings(gameScreen: 0, stretch: 3).toDefaultsFile()!.split('\n').first,
         isNot(a.split('\n').first)); // new choices, new stamp
+  });
+
+  test('Save import: names, size check, stamp', () {
+    final zipped = RomEntry(path: '/r/Donkey Kong Country (USA).zip', zipEntry: 'dkc.sfc', system: RomSystem.snes);
+    expect(saveNamesFor(zipped), {'dkc.srm', 'donkey kong country (usa).srm'});
+    expect(checkSnesSave(Uint8List(0x800)), isNull);
+    expect(checkSnesSave(Uint8List(0x2000 + 512)), isNull); // copier header
+    expect(checkSnesSave(Uint8List(0)), isNotNull);
+    expect(checkSnesSave(Uint8List(1000)), isNotNull);
+    final a = Uint8List(0x800), b = Uint8List(0x800)..[5] = 1;
+    expect(saveStamp(a), saveStamp(Uint8List(0x800)));
+    expect(saveStamp(a), isNot(saveStamp(b)));
   });
 }

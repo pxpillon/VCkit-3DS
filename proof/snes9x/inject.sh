@@ -23,6 +23,11 @@ trap 'rm -rf -- "$WORK"' EXIT
 cp -r "$TPL/romfs" "$WORK/romfs"
 mkdir -p "$WORK/romfs/vckit"
 cp "$ROM" "$WORK/romfs/vckit/"
+# Optional: SAVE=path/to/game.srm packs a save that is copied to the SD card on first start.
+if [ -n "${SAVE:-}" ]; then
+  cp "$SAVE" "$WORK/romfs/vckit/save.srm"
+  echo "Stamp=$(( $(gzip -c < "$SAVE" | tail -c8 | od -An -tu4 -N4) & 0x7fffffff ))" > "$WORK/romfs/vckit/save.txt"
+fi
 
 # 2. Icon + name/publisher file (SMDH), and the banner file
 "$BANNERTOOL" makesmdh -s "$TITLE" -l "$SUB" -p "$PUB" -i "$ICON" -o "$WORK/icon.smdh"

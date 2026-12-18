@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -35,10 +36,26 @@ class AppState extends ChangeNotifier {
     await library.init();
     importsDir = Directory('${(await getApplicationDocumentsDirectory()).path}/imports');
     await importsDir.create(recursive: true);
+    await _unpackLink();
     await server.start(library.dir);
     romFolder = prefs.getString('romFolder');
     await refreshCias();
     rescan();
+  }
+
+  /// VCkit Link (the 3DS companion) ships inside the app, so it can be sent by QR like any CIA.
+  static const linkCiaName = 'vckit-link.cia';
+
+  Future<void> _unpackLink() async {
+    try {
+      final data = await rootBundle.load('assets/companion/$linkCiaName');
+      final f = File('${library.dir.path}/$linkCiaName');
+      if (!await f.exists() || await f.length() != data.lengthInBytes) {
+        await f.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);
+      }
+    } catch (_) {
+      // Not fatal: only the "install VCkit Link" button needs it.
+    }
   }
 
   Future<void> refreshCias() async {

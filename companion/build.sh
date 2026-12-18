@@ -20,4 +20,6 @@ mkdir -p "$HERE/out"
   -DAPP_SYSTEM_MODE=64MB -DAPP_SYSTEM_MODE_EXT=Legacy -DAPP_ENCRYPTED=false \
   -major "$MAJ" -minor "$MIN" -micro "$MIC"
 cp "$HERE/vckit-link.3dsx" "$HERE/out/"
+# The VCkit app carries a copy, to send it to the 3DS by QR.
+cp "$HERE/out/vckit-link.cia" "$HERE/../app/assets/companion/vckit-link.cia"
 echo "Built: $HERE/out/vckit-link.cia"

@@ -6,8 +6,17 @@ import '../core/library.dart';
 import '../core/sender.dart';
 
 class SendPage extends StatefulWidget {
-  const SendPage({super.key, required this.cia});
-  final BuiltCia cia;
+  SendPage({super.key, required BuiltCia cia})
+      : fileName = '${cia.id}.cia',
+        title = cia.title,
+        subtitle = 'Title ID ${cia.titleIdHex}',
+        icon = Image.file(AppState.instance.library.iconFile(cia.id), width: 48, filterQuality: FilterQuality.none);
+
+  /// Any CIA file in the library folder, e.g. VCkit Link.
+  const SendPage.file({super.key, required this.fileName, required this.title, required this.subtitle, required this.icon});
+
+  final String fileName, title, subtitle;
+  final Widget icon;
 
   @override
   State<SendPage> createState() => _SendPageState();
@@ -22,7 +31,7 @@ class _SendPageState extends State<SendPage> {
   @override
   void initState() {
     super.initState();
-    AppState.instance.server.urlFor('${widget.cia.id}.cia').then((u) => setState(() => url = u));
+    AppState.instance.server.urlFor(widget.fileName).then((u) => setState(() => url = u));
   }
 
   @override
@@ -47,18 +56,14 @@ class _SendPageState extends State<SendPage> {
 
   @override
   Widget build(BuildContext context) {
-    final lib = AppState.instance.library;
     return Scaffold(
       appBar: AppBar(title: const Text('Send to 3DS')),
       body: ListView(padding: const EdgeInsets.all(12), children: [
         Card(
           child: ListTile(
-            leading: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: Image.file(lib.iconFile(widget.cia.id), width: 48, filterQuality: FilterQuality.none),
-            ),
-            title: Text(widget.cia.title),
-            subtitle: Text('Title ID ${widget.cia.titleIdHex}'),
+            leading: ClipRRect(borderRadius: BorderRadius.circular(6), child: widget.icon),
+            title: Text(widget.title),
+            subtitle: Text(widget.subtitle),
           ),
         ),
         Card(

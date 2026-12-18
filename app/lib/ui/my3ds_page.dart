@@ -152,6 +152,20 @@ class _My3dsPageState extends State<My3dsPage> {
                   ),
                   OutlinedButton(onPressed: busy ? null : _typeIp, child: const Text('Type address')),
                 ]),
+                if (link == null) ...[
+                  const SizedBox(height: 12),
+                  const Text("Don't have VCkit Link on your 3DS yet?", style: TextStyle(color: Colors.black54)),
+                  TextButton.icon(
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SendPage.file(
+                          fileName: AppState.linkCiaName,
+                          title: 'VCkit Link',
+                          subtitle: 'The 3DS app that connects to VCkit',
+                          icon: Image.asset('assets/companion/vckit-link.png', width: 48, filterQuality: FilterQuality.none),
+                        ))),
+                    icon: const Icon(Icons.qr_code),
+                    label: const Text('Install VCkit Link on my 3DS'),
+                  ),
+                ],
               ]),
             ),
           ),

@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.14)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.15)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -574,6 +574,14 @@ inside stays MIT.
   reproduces the 32-tap table exactly.
   Also: **L/R while paused** now switches the picture filter in every game (in tilt games L/R set the level
   while playing).
+- **16-tap sinc filter (0.1.15).** Themaister's original blipper generator (`blipper_create_filter_bank`,
+  double precision, MIT) was compiled on PC and rebuilt Gambatte's baked 32-tap table exactly (2048 of 2048
+  numbers), so its output can be trusted. Run with 16 taps (same 64 phases, cutoff 0.85, Kaiser beta 6.5) it
+  gives `blipper_filter_bank16.h`; each phase still sums to ~24570, so the volume is unchanged. 16 taps is
+  what Blargg's blip_buf (the classic band-limited synthesis library) uses. `core-patches/sound-sinc-16tap.patch`
+  adds the table and hands it to `blipper_new()` with `BLIP_TAPS` 16: half the multiply-adds per sound change
+  (Kirby: ~2.8 ms -> ~1.4 ms expected per frame). Trade-off: a slightly wider roll-off near the top of the
+  audible range.
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

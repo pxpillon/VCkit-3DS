@@ -269,7 +269,7 @@ static int openSocket(int type, int port)
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || (type == SOCK_STREAM && listen(fd, 4) < 0)) {
+    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || (type == SOCK_STREAM && listen(fd, 16) < 0)) {
         close(fd);
         return -1;
     }
@@ -331,13 +331,17 @@ int main(void)
                 }
             }
 
+            // serve whatever is waiting (the tablet asks for icons in a row)
+            for (int served = 0; served < 8; served++) {
             int client = accept(http, NULL, NULL);
-            if (client >= 0) {
+            if (client < 0) break;
+            {
                 // never block the app on a slow or stuck tablet
                 fcntl(client, F_SETFL, fcntl(client, F_GETFL, 0) | O_NONBLOCK);
                 handleClient(client);
                 closeGracefully(client);
                 shown = -1; // redraw with the result
+            }
             }
         }
 

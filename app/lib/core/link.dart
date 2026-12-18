@@ -108,13 +108,25 @@ class LinkClient {
     return [for (final t in j as List) InstalledTitle.fromJson(t as Map<String, dynamic>)];
   }
 
-  /// The title's 48x48 icon as a BMP, or null.
-  Future<Uint8List?> icon(InstalledTitle t) async {
-    try {
-      return smdhIconBmp(await _get('/smdh/${t.idHex}'));
-    } catch (_) {
-      return null;
-    }
+  // VCkit Link answers one request at a time, so icons are fetched one after another.
+  Future<void> _iconQueue = Future.value();
+
+  /// The title's 48x48 icon as a BMP, or null (a few tries, one request at a time).
+  Future<Uint8List?> icon(InstalledTitle t) {
+    final done = Completer<Uint8List?>();
+    _iconQueue = _iconQueue.then((_) async {
+      Uint8List? bmp;
+      for (var attempt = 0; attempt < 3 && bmp == null; attempt++) {
+        try {
+          bmp = smdhIconBmp(await _get('/smdh/${t.idHex}', timeout: const Duration(seconds: 10)));
+          if (bmp == null) break; // title has no readable icon: don't ask again
+        } catch (_) {
+          await Future.delayed(Duration(milliseconds: 300 * (attempt + 1)));
+        }
+      }
+      done.complete(bmp);
+    });
+    return done.future;
   }
 }
 

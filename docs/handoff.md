@@ -3,7 +3,7 @@
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
 Branch: `claude/dreamy-ritchie-nji41j` (has all of `claude/vigilant-dijkstra-keo4j9` plus SGB). App 0.7.3+14, VCkit Link 0.2.2,
-GB runner 0.2.7 (Super Game Boy + SGB mode switch, not yet tested on hardware).
+GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch).
 
 ## Who and how
 
@@ -35,8 +35,9 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
 palettes like Pokémon Red/Blue). **Borders are a separate thing**: their own option, **on by default**
 (X while paused). Ported from gambatte-core's SGB (BizHawk's Gambatte, GPLv2), not GameYob: see
 how-it-works.md section 8 "Super Game Boy" and research.md. No SGB sound. Only SGB games *without* a GBC
-mode run as SGB by default; 0.2.7: A while paused cycles SGB mode auto / off / force (restarts the game)
-and the pause screen says what it runs as and what the ROM header says.
+mode run as SGB by default. 0.2.7 tested OK on her o3ds (Pokémon Red, border, restarts). 0.2.8: A while
+paused cycles colours SGB / GBC / GB instantly (SGB keeps running behind; only GBC-mode games going to/from
+SGB restart), and the colouring is one faster pass. Roxy mainly cares that switching is seamless.
 
 ## Game Boy runner (`runner/`), current state
 
@@ -73,7 +74,7 @@ Build (`runner/build.sh`):
 - If Gambatte or the patches change, the profile no longer matches (GCC warns about a mismatch). Then
   make a new recording: `CORE_PGO=record` build, she plays and quits with START+SELECT, sends
   `sdmc:/3ds/vckit/pgo-profile.bin`, and it goes into `runner/pgo/`.
-- Version comes from `VERSION` in build.sh (CIA micro version max 15). Next is 0.2.8.
+- Version comes from `VERSION` in build.sh (CIA micro version max 15). Next is 0.2.9.
 - Release steps: build, copy `out/vckit-gb-runner-test.cia` (+ `build/vckit-runner.elf`) to `runner/builds/`,
   commit, push, check the raw download is byte-identical, make a QR to
   `https://raw.githubusercontent.com/pxpillon/VCkit-3DS/<commit sha>/runner/builds/vckit-gb-runner-test.cia`
@@ -83,7 +84,7 @@ Still to do for GB:
 - The real VCkit menu (replace the dummy pause screen): shared design in `docs/menu-design.md` and
   `docs/menu-settings.md` (aspect ratio, scaling, filter, overlays, combos, per-game settings).
 - GB/GBC builds from the Android app (like SNES): proper per-game CIAs instead of the test build.
-- Super Game Boy: test 0.2.7 on hardware (Pokémon Red/Blue: colours per screen, border, ~2.4 s fade,
+- Super Game Boy: test 0.2.8 on hardware (Pokémon Red/Blue: colours per screen, border, ~2.4 s fade,
   log line "Super Game Boy per frame"). Check Kirby's FPS didn't drop (a few core functions lost
   their PGO profile; if it did, record a new profile).
 - Saves are in RetroArch's format and folder (`<rom>.srm`), so tablet sync finds them.

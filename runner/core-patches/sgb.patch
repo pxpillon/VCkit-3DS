@@ -11,7 +11,7 @@ index 67cae25..0172c75 100644
  	$(CORE_DIR)/sound/channel2.cpp \
  	$(CORE_DIR)/sound/channel3.cpp \
 diff --git a/libgambatte/libretro/libretro.cpp b/libgambatte/libretro/libretro.cpp
-index e6d9d36..af16cbb 100644
+index e6d9d36..8f67333 100644
 --- a/libgambatte/libretro/libretro.cpp
 +++ b/libgambatte/libretro/libretro.cpp
 @@ -1,5 +1,4 @@
@@ -37,18 +37,23 @@ index e6d9d36..af16cbb 100644
  #ifdef DUAL_MODE
     gb2.reset();
  #endif
-@@ -2887,8 +2887,8 @@ static void check_variables(bool startup)
-       return;
+@@ -2888,7 +2888,7 @@ static void check_variables(bool startup)
     }
  
--   // else it is a GB-mono game -> set a color palette
+    // else it is a GB-mono game -> set a color palette
 -
-+   // else it is a GB-mono game -> set a color palette (VCkit SGB: not when the Super Game Boy colours it)
-+   if (gambatte::sgb_on) { gb.setColorCorrection(false); return; }
++   /* VCkit SGB (0.2.8): with the SGB on, the palette below goes to sgb.cpp and the core draws markers */
     if (strcmp(var.value, "disabled") == 0)
        gb_colorization_enable = GB_COLORIZATION_DISABLED;
     else if (strcmp(var.value, "auto") == 0)
-@@ -3006,7 +3006,7 @@ static void check_variables(bool startup)
+@@ -3000,13 +3000,13 @@ static void check_variables(bool startup)
+          for (unsigned colornum = 0; colornum < 4; ++colornum)
+          {
+             rgb32 = gb.gbcToRgb32(gbc_bios_palette[palnum * 4 + colornum]);
+-            gb.setDmgPaletteColor(palnum, colornum, rgb32);
++            if (gambatte::sgb_on) { gambatte::sgb_set_alt_color(palnum * 4 + colornum, rgb32); gb.setDmgPaletteColor(palnum, colornum, palnum * 4 + colornum); } else gb.setDmgPaletteColor(palnum, colornum, rgb32);
+          }
+       }
     }
  }
  
@@ -178,10 +183,10 @@ index 21c6ddf..7d06927 100644
  	/* On a real Game Boy, battery-backed cartridge RAM survives a
 diff --git a/libgambatte/src/mem/sgb.cpp b/libgambatte/src/mem/sgb.cpp
 new file mode 100644
-index 0000000..82a2b6c
+index 0000000..e0251d8
 --- /dev/null
 +++ b/libgambatte/src/mem/sgb.cpp
-@@ -0,0 +1,681 @@
+@@ -0,0 +1,743 @@
 +/* Super Game Boy (VCkit). See sgb.h for what this is and where it comes from.
 + *
 + * Ported from pokemon-speedrunning/gambatte-core libgambatte/src/mem/sgb.cpp
@@ -290,6 +295,17 @@ index 0000000..82a2b6c
 +
 +Sgb s;
 +unsigned char header[0x150]; /* the cartridge header, for sgb_reset */
++
++/* 0.2.8: seamless colour switching. The core's DMG palette is set to
++ * markers 0-11 (palette * 4 + shade: background, sprites 0, sprites 1), so
++ * each pixel says which palette slot and shade it is. The last pass then
++ * paints SGB colours, or the 12 colours of the GBC palette / GB greys that
++ * libretro.cpp hands over (sgb_set_alt_color). The SGB keeps running behind
++ * either, so switching back shows the right SGB colours at once.
++ * Outside s: they survive sgb_reset. */
++bool markers;           /* the DMG palette holds markers (else: default greys) */
++uint16_t alt[16];       /* the palette's colours by marker (RGB565) */
++int display;            /* 0 = SGB colours, 1 = the palette */
 +
 +uint16_t toRgb565(unsigned bgr15) {
 +	unsigned r = bgr15 & 0x1F, g = (bgr15 >> 5) & 0x1F, b = (bgr15 >> 10) & 0x1F;
@@ -698,7 +714,14 @@ index 0000000..82a2b6c
 +		sgb_start(header, s.videoBuf, s.pitch);
 +}
 +
++void sgb_set_alt_color(unsigned marker, uint16_t rgb565) {
++	if (marker < 12)
++		alt[marker] = rgb565;
++	markers = true;
++}
++
 +void sgb_stop() {
++	markers = false;
 +	sgb_on = false;
 +}
 +
@@ -766,47 +789,87 @@ index 0000000..82a2b6c
 +}
 +
 +void sgb_update_screen(bool blanklcd) {
-+	unsigned char frame[160 * 144];
 +	uint16_t *const vb = s.videoBuf;
 +	unsigned long long const t0 = gambatte_prof_clock ? gambatte_prof_clock() : 0;
 +	if (!vb)
 +		return;
 +
-+	/* The core drew the frame with its default grey palette (RGB565 0xFFFF,
-+	 * 0xAD55, 0x52AA, 0x0000): blue's top 2 bits give the shade back */
-+	for (unsigned y = 0; y < 144; y++) {
-+		uint16_t const *line = vb + y * s.pitch;
-+		for (unsigned x = 0; x < 160; x++)
-+			frame[y * 160 + x] = 3 - ((line[x] & 0x1F) >> 3);
-+	}
++	/* 0.2.8: one pass (the 0.2.7 log: two passes took ~2.75 ms a frame on an
++	 * o3ds). Each pixel is a marker (palette * 4 + shade, see `markers`), or
++	 * before the markers are set, one of the default greys (RGB565 0xFFFF,
++	 * 0xAD55, 0x52AA, 0x0000), whose blue's top 2 bits give the shade back.
++	 * Usual case: read the shade, keep it in frameBuf (for MASK_EN freeze
++	 * and transfers), write the colour, all at once. */
++	bool const sgbShown = display == 0 || !markers;
++	bool const keep = !s.mask && !blanklcd;
++	bool const transferNow = s.pending != 0xFF && --s.pendingCount == 0;
 +
-+	if (s.pending != 0xFF && --s.pendingCount == 0)
-+		onTransfer(frame);
-+
-+	/* MASK_EN 1: keep showing the last frame (games hide screen changes) */
-+	if (!s.mask && !blanklcd)
-+		std::memcpy(s.frameBuf, frame, sizeof frame);
-+
-+	switch (s.mask) {
-+	case 0:
-+	case 1:
++	if (keep || !sgbShown) {
++		/* the shades go to frameBuf, or (palette shown while the SGB masks
++		 * or the LCD is off) to a scratch frame, for a transfer */
++		static unsigned char scratch[160 * 144];
++		unsigned char *const shades = keep ? s.frameBuf : scratch;
 +		for (unsigned y = 0; y < 144; y++) {
 +			uint16_t *line = vb + y * s.pitch;
-+			unsigned char const *shade = s.frameBuf + y * 160;
++			unsigned char *shade = shades + y * 160;
 +			unsigned char const *attr = s.attributes + (y / 8) * 20;
-+			for (unsigned x = 0; x < 160; x++)
-+				line[x] = s.palette[(attr[x >> 3] & 3) * 4 + shade[x]];
++			if (!markers) {
++				for (unsigned cx = 0; cx < 20; cx++) {
++					uint16_t const *pal = s.palette + (attr[cx] & 3) * 4;
++					for (unsigned x = cx * 8; x < cx * 8 + 8; x++) {
++						unsigned const sh = 3 - ((line[x] & 0x1F) >> 3);
++						shade[x] = sh;
++						line[x] = pal[sh];
++					}
++				}
++			} else if (sgbShown) {
++				for (unsigned cx = 0; cx < 20; cx++) {
++					uint16_t const *pal = s.palette + (attr[cx] & 3) * 4;
++					for (unsigned x = cx * 8; x < cx * 8 + 8; x++) {
++						unsigned const sh = line[x] & 3;
++						shade[x] = sh;
++						line[x] = pal[sh];
++					}
++				}
++			} else {
++				/* the palette is shown: the SGB still gets its shades */
++				for (unsigned x = 0; x < 160; x++) {
++					unsigned const m = line[x] & 15;
++					shade[x] = m & 3;
++					line[x] = alt[m];
++				}
++			}
 +		}
-+		break;
-+	case 2: /* black */
-+	case 3: /* colour 0 */
-+	{
-+		uint16_t const c = s.mask == 2 ? 0 : s.palette[0];
-+		for (unsigned y = 0; y < 144; y++)
-+			for (unsigned x = 0; x < 160; x++)
-+				vb[y * s.pitch + x] = c;
-+		break;
++		if (transferNow)
++			onTransfer(shades);
 +	}
++	if (!keep && sgbShown) {
++		/* MASK_EN 1 (freeze: games hide screen changes), 2, 3, or the LCD off:
++		 * the screen shows the kept frame (or one colour), but a transfer
++		 * still reads what the game drew */
++		if (transferNow) {
++			static unsigned char frame[160 * 144];
++			for (unsigned y = 0; y < 144; y++)
++				for (unsigned x = 0; x < 160; x++) {
++					unsigned const p = vb[y * s.pitch + x];
++					frame[y * 160 + x] = markers ? (p & 3) : 3 - ((p & 0x1F) >> 3);
++				}
++			onTransfer(frame);
++		}
++		if (s.mask >= 2) {
++			uint16_t const c = s.mask == 2 ? 0 : s.palette[0];
++			for (unsigned y = 0; y < 144; y++)
++				for (unsigned x = 0; x < 160; x++)
++					vb[y * s.pitch + x] = c;
++		} else {
++			for (unsigned y = 0; y < 144; y++) {
++				uint16_t *line = vb + y * s.pitch;
++				unsigned char const *shade = s.frameBuf + y * 160;
++				unsigned char const *attr = s.attributes + (y / 8) * 20;
++				for (unsigned x = 0; x < 160; x++)
++					line[x] = s.palette[(attr[x >> 3] & 3) * 4 + shade[x]];
++			}
++		}
 +	}
 +
 +	if (s.borderFade) {
@@ -829,6 +892,10 @@ index 0000000..82a2b6c
 +
 +extern "C" bool gambatte_sgb_active(void) {
 +	return sgb_on;
++}
++
++extern "C" void gambatte_sgb_show(int sgbColours) {
++	display = sgbColours ? 0 : 1;
 +}
 +
 +extern "C" unsigned gambatte_sgb_border_serial(void) {
@@ -865,10 +932,10 @@ index 0000000..82a2b6c
 +}
 diff --git a/libgambatte/src/mem/sgb.h b/libgambatte/src/mem/sgb.h
 new file mode 100644
-index 0000000..cc06035
+index 0000000..79a7bbc
 --- /dev/null
 +++ b/libgambatte/src/mem/sgb.h
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,63 @@
 +/* Super Game Boy (VCkit).
 + *
 + * Ported from pokemon-speedrunning/gambatte-core (libgambatte/src/mem/sgb.cpp,
@@ -907,6 +974,10 @@ index 0000000..cc06035
 +void sgb_on_joypad(unsigned joypad);
 +/* Which controller the game sees (MLT_REQ multiplayer; 0 = the first) */
 +unsigned sgb_joypad_index();
++/* From libretro.cpp: the colour for marker 0-11 (palette * 4 + shade) when
++ * the palette is shown instead of the SGB colours; the core's DMG palette
++ * then holds the markers themselves */
++void sgb_set_alt_color(unsigned marker, uint16_t rgb565);
 +/* From retro_run, once a frame is finished: colour it in place */
 +void sgb_update_screen(bool blanklcd);
 +
@@ -916,6 +987,9 @@ index 0000000..cc06035
 +extern "C" {
 +/* true if the loaded game runs as a Super Game Boy game */
 +bool gambatte_sgb_active(void);
++/* 1: show the SGB colours, 0: show the palette (gambatte_gb_colorization).
++ * The SGB keeps running either way, so this switches at once. */
++void gambatte_sgb_show(int sgbColours);
 +/* Changes whenever the border picture changes (new border, fade, colour 0) */
 +unsigned gambatte_sgb_border_serial(void);
 +/* Draws the 256x224 border into buf (RGB565, pitch in pixels). The Game Boy

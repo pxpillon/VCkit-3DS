@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.2.7}"
+VERSION="${VERSION:-0.2.8}"
 # Optimisation level for the Gambatte core. Its Makefile uses O2 for the 3DS;
 # 0.1.6 tries O3 to see if it lowers the ~18 ms busy-scene frames on the o3ds.
 CORE_OPT="${CORE_OPT:-O3}"

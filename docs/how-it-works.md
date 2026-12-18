@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.7)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.8)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -682,13 +682,27 @@ inside stays MIT.
     it changes (new border, its ~2.4 s fade, or colour 0, which shows through it): colour indexes are worked out
     once per new border, then only the palette is applied. Scaling: fit to height = 1.07x (274x240); sharp bilinear
     pre-scales 2x instead of 3x (3x would need a 768x672 texture; 512x448 fits the 512x512 one); integer = 1x.
-  - **SGB mode switch (0.2.7):** Roxy wanted to tell whether the colours come from our SGB or from the ROM
-    itself (romhacks of Pokémon Red often add a GBC mode). **A while paused** cycles `auto` -> `off` ->
-    `force` (SGB even for GBC-compatible games; GBC-only games can't), kept in `<TitleID>/sgb.txt`. The
-    hardware is picked when a game loads, so the switch saves, unloads and loads the game again (it restarts).
-    The pause screen, and the top screen for 3 s after a switch, say what it runs as ("Super Game Boy (VCkit's
-    SGB colours)", "Game Boy Color (the ROM's own colours)", "Game Boy (GBC palette)") and what the header says
-    (SGB support, GBC mode yes/no/only). Only offered for games whose header says SGB.
+  - **Colours, one seamless setting (0.2.8):** Roxy wants to flip between SGB / GBC / GB colours without
+    restarts ("even if we can fake it"). **A while paused** cycles them, kept in `<TitleID>/colours.txt`
+    (default: SGB for SGB games without a GBC mode, otherwise GBC). How each case stays instant:
+    - A game only looks for an SGB when it starts, so Game Boy games made for the SGB now *always* run with
+      the SGB going (`gambatte_sgb` = `auto`), even when GBC or GB colours are shown.
+    - The core's DMG palette holds **markers** instead of colours: pixel value = palette * 4 + shade
+      (background, sprites 0, sprites 1; libretro.cpp hands the real colours of the chosen palette to
+      `sgb_set_alt_color`). The last pass in `sgb_update_screen` reads the shade (for the SGB, which keeps
+      getting it) and paints either the SGB colour or the palette's colour; `gambatte_sgb_show` picks which.
+      GB = Gambatte's grey palette (`gambatte_gb_colorization` = `disabled`), GBC = the GBC palette (`GBC`).
+    - Game Boy games without SGB: GBC palette <-> greys through the same option, applied on the core's next frame.
+    - GBC games: own colours <-> greys made by the runner from the picture (a 64K lookup table, RGB565 ->
+      luma): a fake, since a real Game Boy can't run them.
+    - Only a GBC game that also supports the SGB, going to or from SGB, needs a different console: that step
+      saves and restarts the game (`gambatte_sgb` = `all` while SGB is chosen).
+    The pause screen says what is shown ("Super Game Boy colours", "GBC palette (SGB running behind it)",
+    "Game Boy Color (the ROM's own colours)"...) and what the header says. The border shows only with SGB colours.
+    Not handled: Gambatte's "custom" palettes with the SGB on (they bypass the markers; the runner doesn't use them).
+  - **Single pass (0.2.8):** the 0.2.7 log showed the colouring at ~2.75 ms a frame (two passes over the
+    picture). Now one pass reads, keeps the shade and writes the colour, choosing the palette once per 8 pixels
+    (as mGBA does). On PC, the same random frames give identical output, ~2x faster; the o3ds log will tell.
   - **Log:** "Super Game Boy game: ..." at start, "SGB: the game sent its border", and once a second
     "Super Game Boy per frame: colouring X ms, border to the GPU Y ms".
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a

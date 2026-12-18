@@ -5,7 +5,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BANNERTOOL="${BANNERTOOL:-bannertool}"
 MAKEROM="${MAKEROM:-makerom}"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-$(cat "$HERE/VERSION")}"
 IFS=. read -r MAJ MIN MIC <<< "$VERSION"
 
 docker run --rm -v "$HERE":/src -w /src devkitpro/devkitarm:latest make -j"$(nproc)"
@@ -22,4 +22,5 @@ mkdir -p "$HERE/out"
 cp "$HERE/vckit-link.3dsx" "$HERE/out/"
 # The VCkit app carries a copy, to send it to the 3DS by QR.
 cp "$HERE/out/vckit-link.cia" "$HERE/../app/assets/companion/vckit-link.cia"
+echo "$VERSION" > "$HERE/../app/assets/companion/version.txt"
 echo "Built: $HERE/out/vckit-link.cia"

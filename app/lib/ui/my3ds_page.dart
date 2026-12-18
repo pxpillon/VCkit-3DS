@@ -63,7 +63,8 @@ class _My3dsPageState extends State<My3dsPage> {
       if (!mounted) return;
       setState(() {
         busy = false;
-        message = 'Found the 3DS at $ip, but reading its game list failed:\n$e';
+        message = 'Found the 3DS at $ip, but reading its game list failed. '
+            'If VCkit Link on the 3DS is older than v${AppState.instance.linkVersion}, update it below.\n$e';
       });
     }
   }
@@ -119,6 +120,8 @@ class _My3dsPageState extends State<My3dsPage> {
     final others = all.where((t) => !t.isVckit).toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     final installedIds = {for (final t in ours) t.uniqueId};
     final missing = s.cias.where((c) => !installedIds.contains(c.uniqueId)).toList();
+    final installedLink = all.where((t) => t.id == 0x000400000F7C1000).firstOrNull;
+    final linkOutdated = installedLink != null && installedLink.version < s.linkTitleVersion;
 
     return ListenableBuilder(
       listenable: s,
@@ -156,18 +159,22 @@ class _My3dsPageState extends State<My3dsPage> {
                   ),
                   OutlinedButton(onPressed: busy ? null : _typeIp, child: const Text('Type address')),
                 ]),
-                if (link == null) ...[
+                if (link == null || linkOutdated) ...[
                   const SizedBox(height: 12),
-                  const Text("Don't have VCkit Link on your 3DS yet?", style: TextStyle(color: Colors.black54)),
+                  Text(
+                      linkOutdated
+                          ? 'VCkit Link on your 3DS is out of date (${installedLink!.versionText}). Update it to v${s.linkVersion}:'
+                          : "No VCkit Link on your 3DS yet, or it's older than v${s.linkVersion}?",
+                      style: TextStyle(color: linkOutdated ? Colors.deepOrange : Colors.black54)),
                   TextButton.icon(
                     onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SendPage.file(
-                          fileName: AppState.linkCiaName,
-                          title: 'VCkit Link',
-                          subtitle: 'The 3DS app that connects to VCkit',
+                          fileName: s.linkCiaName,
+                          title: 'VCkit Link v${s.linkVersion}',
+                          subtitle: 'The 3DS app that connects to VCkit. Close it on the 3DS before installing.',
                           icon: Image.asset('assets/companion/vckit-link.png', width: 48, filterQuality: FilterQuality.none),
                         ))),
                     icon: const Icon(Icons.qr_code),
-                    label: const Text('Install VCkit Link on my 3DS'),
+                    label: Text(linkOutdated || link != null ? 'Update VCkit Link' : 'Install or update VCkit Link'),
                   ),
                 ],
               ]),

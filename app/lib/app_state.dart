@@ -44,11 +44,24 @@ class AppState extends ChangeNotifier {
   }
 
   /// VCkit Link (the 3DS companion) ships inside the app, so it can be sent by QR like any CIA.
-  static const linkCiaName = 'vckit-link.cia';
+  /// Its file name carries the version, so a 3DS installer never reuses an old download.
+  String linkVersion = '0.0.0';
+  String get linkCiaName => 'vckit-link-$linkVersion.cia';
+
+  /// The bundled VCkit Link version as the 3DS stores it.
+  int get linkTitleVersion {
+    final p = [for (final s in linkVersion.split('.')) int.tryParse(s) ?? 0, 0, 0];
+    return (p[0] << 10) | (p[1] << 4) | p[2];
+  }
 
   Future<void> _unpackLink() async {
     try {
-      final data = await rootBundle.load('assets/companion/$linkCiaName');
+      linkVersion = (await rootBundle.loadString('assets/companion/version.txt')).trim();
+      final data = await rootBundle.load('assets/companion/vckit-link.cia');
+      await for (final e in library.dir.list()) {
+        final n = e.path.split('/').last;
+        if (e is File && n.startsWith('vckit-link') && n.endsWith('.cia') && n != linkCiaName) await e.delete();
+      }
       final f = File('${library.dir.path}/$linkCiaName');
       if (!await f.exists() || await f.length() != data.lengthInBytes) {
         await f.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);

@@ -89,6 +89,10 @@ static float core_fps = 75.4717f;
 static double frames_due;
 static retro_audio_buffer_status_callback_t buf_status_cb;
 static int emu_frames_sec, hidden_frames_sec;
+/* The core's sound mixing time (core-patches/timing.patch) */
+extern unsigned long long (*vckit_prof_clock)(void);
+extern unsigned long long vckit_prof_sound_ticks;
+static unsigned long long prof_clock(void) { return svcGetSystemTick(); }
 
 /* ---------- Sound ---------- */
 /* Each screen refresh's sound (1 or 2 emulator frames) goes into one DSP
@@ -929,8 +933,8 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
       int shown = emu_frames_sec - hidden_frames_sec;
       double per_frame = emu_frames_sec ? emu_ticks_sec / TICKS_PER_MS / emu_frames_sec : 0.0;
       snprintf(diag_line, sizeof(diag_line),
-            "%d FPS  emu %d/75  frame %.1f ms  core %.1f/%.1f\nlate %d  missed %d  sound dry %d  queue %d%s",
-            diag.frames, emu_frames_sec, per_frame, diag.core_sum / diag.frames, diag.core_max,
+            "%d FPS (%d drawn)  emu %d/75  frame %.1f ms  core %.1f/%.1f\nlate %d  missed %d  sound dry %d  queue %d%s",
+            diag.frames, shown, emu_frames_sec, per_frame, diag.core_sum / diag.frames, diag.core_max,
             late_count, diag.missed, audio_dry_count, audio_queue_now,
             audio_ok ? "" : "  NO SOUND: run DSP1 once");
       dlog("second: %d refreshes, %d WonderSwan frames (%d hidden), core %.1f/%.1f ms, gpu %.1f/%.1f, other %.1f/%.1f, wait %.1f/%.1f, late %d, missed %d, behind %d, sound dry %d, queue %d",
@@ -938,11 +942,17 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
             diag.up_sum / diag.frames, diag.up_max, diag.draw_sum / diag.frames, diag.draw_max,
             wait_sum / diag.frames, wait_max, late_count, diag.missed, behind_count,
             audio_dry_count, audio_queue_now);
-      dlog("per WonderSwan frame: %.2f ms on average; drawn frames %.2f ms, hidden (not drawn) %.2f ms; picture hand-off %.2f ms per refresh",
-            per_frame,
-            shown ? emu_ticks_shown / TICKS_PER_MS / shown : 0.0,
-            hidden_frames_sec ? emu_ticks_hidden / TICKS_PER_MS / hidden_frames_sec : 0.0,
-            upload_ticks_sec / TICKS_PER_MS / diag.frames);
+      {
+         double drawn = shown ? emu_ticks_shown / TICKS_PER_MS / shown : 0.0;
+         double hid   = hidden_frames_sec ? emu_ticks_hidden / TICKS_PER_MS / hidden_frames_sec : 0.0;
+         double snd   = emu_frames_sec ? vckit_prof_sound_ticks / TICKS_PER_MS / emu_frames_sec : 0.0;
+         dlog("per WonderSwan frame: %.2f ms on average; drawn frames %.2f ms, hidden (not drawn) %.2f ms; picture hand-off %.2f ms per refresh",
+               per_frame, drawn, hid, upload_ticks_sec / TICKS_PER_MS / diag.frames);
+         if (shown && hidden_frames_sec)
+            dlog("split per WonderSwan frame: drawing the picture ~%.2f ms (drawn - hidden), sound mixing %.2f ms, CPU and the rest ~%.2f ms",
+                  drawn - hid, snd, hid - snd);
+      }
+      vckit_prof_sound_ticks = 0;
       if (audio_jumps || audio_clipped || audio_queue_min < 2)
          dlog("sound: %d sudden jumps, %d clipped samples, queue low point %d",
                audio_jumps, audio_clipped, audio_queue_min);
@@ -1322,19 +1332,32 @@ static void fail(const char *msg)
    }
 }
 
-/* One screen refresh's worth of emulation: every whole frame owed, the last
- * one drawn. At most 2 (if we fell further behind, the rest is let go: the
- * game slows down rather than piling up work). */
+/* Emulation for the time since the last loop: every whole frame owed, the
+ * last one drawn, the others hidden (not drawn, so cheaper).
+ * 0.1.1: owed frames follow the screen's real refresh count (C3D_FrameCounter),
+ * not the number of loops. 0.1.0 counted loops, so when a loop took longer
+ * than a refresh the game went into slow motion and the sound ran dry (the
+ * first logs: Kerorican ~58 of 75 frames a second). Now a slow stretch hides
+ * more frames instead: game speed and sound stay right, the picture updates
+ * less often. Capped at 4 frames per loop (then the game does slow down). */
+static u32 refresh_last;
 static void run_frames(void)
 {
    int n, i;
-   frames_due += core_fps / SCREEN_HZ;
+   u32 now = C3D_FrameCounter(0);
+   u32 elapsed = refresh_last ? now - refresh_last : 1;
+   refresh_last = now;
+   if (elapsed < 1)
+      elapsed = 1; /* the first loop after a wait for vsync */
+   if (elapsed > 4)
+      elapsed = 4;
+   frames_due += elapsed * (core_fps / SCREEN_HZ);
    n = (int)frames_due;
-   if (n > 2)
+   if (n > 4)
    {
       behind_count++;
-      frames_due = 2.0;
-      n = 2;
+      frames_due = 4.0;
+      n = 4;
    }
    frames_due -= n;
    for (i = 0; i < n; i++)
@@ -1464,6 +1487,7 @@ int main(void)
    opt_rotate = hdr_vertical ? "portrait" : "landscape";
    palette_load();
 
+   vckit_prof_clock = prof_clock;
    retro_set_environment(environment);
    retro_set_video_refresh(video_refresh);
    retro_set_audio_sample(audio_sample);
@@ -1539,6 +1563,7 @@ int main(void)
             dlog(paused ? "paused" : "resumed");
             loop_prev = 0;
             frames_due = 0.0;
+            refresh_last = 0;
             break;
          case GESTURE_DOWN: if (!paused) { move_game(1); dlog("swipe: game to the bottom screen"); } break;
          case GESTURE_UP:   if (!paused) { move_game(0); dlog("swipe: game to the top screen"); } break;

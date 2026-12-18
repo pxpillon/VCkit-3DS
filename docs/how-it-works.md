@@ -729,7 +729,7 @@ inside stays MIT.
 - Not yet: SGB sound, overlay images, aspect ratio choices, button combos, the FPS
   counter is always on in test builds.
 
-## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.0)
+## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.1)
 
 Roxy's next console after Game Boy (2026-12-19): WonderSwan ran badly in RetroArch on her o3ds. The core is
 **Beetle Cygne** (libretro/beetle-wswan-libretro, Mednafen's WonderSwan, GPLv2, plain C), pinned at commit
@@ -737,8 +737,8 @@ Roxy's next console after Game Boy (2026-12-19): WonderSwan ran badly in RetroAr
 
 - **Build:** `wsrunner/build.sh` (same tools as the GB runner). It builds the core with its own Makefile
   (`platform=ctr`), with -O3 instead of -O2 and link-time optimisation on (the V30MZ CPU core calls the memory
-  and I/O functions in other files for every access; LTO lets GCC inline them). No core patches yet
-  (`wsrunner/core-patches/` is applied in name order once there are some). Then it links
+  and I/O functions in other files for every access; LTO lets GCC inline them). Our core patches
+  (`wsrunner/core-patches/`, applied in name order) are described under "Speed work" below. Then it links
   `wsrunner/source/main.c` and packs the CIA.
 - **Test build:** `wsrunner/builds/vckit-ws-runner-test.cia`, unique ID 0xF7C30 (title ID 000400000F7C3000),
   "VCkit WS Test". It plays the first `.ws` / `.wsc` / `.pc2` in `sdmc:/vckit-test/` (Game Boy files there are
@@ -756,10 +756,14 @@ The WonderSwan draws 3072000 / (159 x 256) = 75.47 frames a second; the 3DS scre
 - RetroArch's way is the core's "60Hz mode" (on by default there): 5 frames every 4 refreshes, the fifth not
   shown. The game then runs at 60.38 frames a second on a 59.83 Hz screen, 0.9% slow, and the sound is 0.9%
   lower.
-- Ours: each refresh adds 75.47 / 59.83 = 1.26 frames owed, and every whole frame owed is run (usually 1,
-  every 4th refresh 2). Speed and pitch are exact; the motion looks the same as the 60Hz mode (one frame in
-  five never shows). If we fall more than 2 frames behind, the rest is dropped (the log counts it as
-  "behind"): the game slows down rather than piling up work.
+- Ours: each screen refresh adds 75.47 / 59.83 = 1.26 frames owed, and every whole frame owed is run (usually
+  1, every 4th refresh 2). Speed and pitch are exact; the motion looks the same as the 60Hz mode (one frame in
+  five never shows).
+- 0.1.1: frames owed follow the screen's real refresh count (`C3D_FrameCounter`), not the number of loops of our
+  program. 0.1.0 counted loops, so whenever a loop took longer than a refresh the game went into slow motion and
+  the sound ran dry. Now a slow stretch just hides more frames: game speed and sound stay right and the picture
+  updates less often (the top screen shows how many were drawn). Past 4 frames in one loop the rest is dropped
+  (the log counts it as "behind") and the game does slow down.
 - **A frame that won't be shown isn't drawn.** The core skips drawing a frame when its frameskip is on and the
   host says the sound is about to run out (libretro's audio buffer status callback). We say exactly that
   before each hidden frame and never otherwise, so its frameskip only ever skips those. Checked on PC: 25
@@ -813,7 +817,48 @@ The WonderSwan has two 4-way pads (X and Y) and A, B, START. The core's "auto" k
   how many were hidden, and the time per WonderSwan frame, split into drawn and hidden ones. Full speed needs
   under 13.2 ms per frame on average (16.7 ms a refresh / 1.26 frames). The top screen shows the same.
 
-Not yet: speed work (waits for the first log), save states, sound filter choice, the VCkit menu.
+### First tests on Roxy's o3ds (0.1.0)
+
+| Game | Menus | Gameplay: frames a second (75 = full) | Drawn frame | Hidden frame |
+|---|---|---|---|---|
+| Rhyme Rider Kerorican (colour) | full speed, ~9 ms a frame | 53-62 | ~17-18 ms | ~10 ms |
+| Klonoa: Moonlight Museum (mono) | full speed, ~5 ms | ~70 | ~15 ms | ~5.5 ms |
+
+- Full speed needs under 13.2 ms a frame on average. A drawn frame minus a hidden one is the cost of drawing the
+  picture: ~7.5 ms in Kerorican, ~9.7 ms in Klonoa (mono drawing was the heavier one). The rest is the CPU,
+  sound and timers: ~10 ms in Kerorican, ~5.5 in Klonoa. Our side (GPU hand-off, drawing the screens) is under
+  1 ms.
+- Kerorican's sound ran dry 456 times in the slow parts (the slow-motion bug above); Klonoa's sound was clean.
+- Palette switching, the owner name and saves worked.
+
+### Speed work (0.1.1)
+
+Found by reading the core, each checked on PC against the unpatched core before going on the 3DS:
+- **`fast-memory.patch`:** every memory read and write of the emulated CPU, and every I/O port access, went
+  through a function pointer (`cpu_readmem20` etc.), which the compiler can't inline, so each one was a real call.
+  Normal cartridges now call the memory code directly (LTO can inline it), and reads of RAM (bank 0) and ROM
+  (banks 2-15) are done right inside the CPU core from page pointers that the memory code updates on every bank
+  switch (same sums as its own read function). SRAM (bank 1) and all writes still go through the full code, which
+  has side effects (tile cache, palettes, sound). WonderWitch carts keep the old path. Check: the original and
+  the patched core ran 299 ROMs filled with random code (random instructions, bank switches, reads and writes)
+  for 30 frames each; pictures, sound and RAM were identical every time.
+- **`render.patch`** (the line renderer, `wsScanline`):
+  - The tile cache hands back a pointer to the decoded row instead of copying it for every tile.
+  - Mono mode looked up each pixel's shade through two tables (`wsColors[wsMonoPal[palette][pixel]]`); now
+    the 4 shades of a tile's palette are looked up once per tile.
+  - Colour mode looked up each pixel's colour through two tables (`ColorMap[wsCols[palette][colour]]`); now a
+    256-entry table holds the result, rebuilt only when a palette changes (checked every line, so mid-frame
+    palette changes still work).
+  - Tile rows that are all colour 0 and would draw nothing are skipped.
+  - Check: 20,000 random screens (all four video modes, flips, windows, sprites, palette and tile changes
+    mid-frame) gave the same pixels as the original. About 25-30% faster on PC; the 3DS log will tell.
+- **`timing.patch`:** times the sound mixing per frame; the log splits each frame into drawing (drawn minus
+  hidden), sound mixing, and CPU and the rest.
+- Found along the way: the original core crashes when a game writes to the cartridge EEPROM port and the cart
+  has no EEPROM (seen once with random code; real games shouldn't do that). Not changed.
+
+Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
+save states, sound filter choice, the VCkit menu.
 
 ## Building everything
 

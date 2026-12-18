@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.1.1}"
 # Optimisation level for the core. Its Makefile uses -O2 (plus -funroll-loops);
 # the GB runner's Gambatte ran best with -O3.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -25,7 +25,7 @@ if [ ! -d "$WORK/ws" ]; then
   git -C "$WORK/ws" checkout -q FETCH_HEAD
 fi
 git -C "$WORK/ws" reset -q --hard
-# VCkit's patches (none yet; wsrunner/core-patches/*.patch, in name order)
+# VCkit patches (wsrunner/core-patches/*.patch, in name order): fast-memory, render, timing
 for p in "$HERE"/core-patches/*.patch; do [ -f "$p" ] && git -C "$WORK/ws" apply "$p"; done
 # -O2 -> CORE_OPT
 sed -i "s/^   FLAGS += -O2 -DNDEBUG/   FLAGS += -$CORE_OPT -DNDEBUG/" "$WORK/ws/Makefile"

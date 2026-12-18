@@ -1,0 +1,33 @@
+diff --git a/libretro.c b/libretro.c
+index aaadf48..0b0cc4a 100644
+--- a/libretro.c
++++ b/libretro.c
+@@ -427,6 +427,11 @@ static void Reset(void)
+ 
+ static uint8 *chee = NULL;
+ 
++/* VCkit (vckit-timing.patch): the host sets the clock; the core adds up
++ * the time spent mixing sound, which the host's log reports */
++unsigned long long (*vckit_prof_clock)(void);
++unsigned long long vckit_prof_sound_ticks;
++
+ static void Emulate(EmulateSpecStruct *espec,
+       int skip_frame, int update_sample_rate)
+ {
+@@ -445,8 +450,14 @@ static void Emulate(EmulateSpecStruct *espec,
+ 
+    while (!wsExecuteLine(espec->surface, espec->skip));
+ 
+-   espec->SoundBufSize = WSwan_SoundFlush(&audio_samples_buf,
+-         &audio_samples_buf_size);
++   {
++      /* VCkit (vckit-timing.patch): time the sound mixing per frame */
++      unsigned long long t0 = vckit_prof_clock ? vckit_prof_clock() : 0;
++      espec->SoundBufSize = WSwan_SoundFlush(&audio_samples_buf,
++            &audio_samples_buf_size);
++      if (vckit_prof_clock)
++         vckit_prof_sound_ticks += vckit_prof_clock() - t0;
++   }
+ 
+    if (audio_low_pass_enabled)
+       audio_low_pass_apply(audio_samples_buf,

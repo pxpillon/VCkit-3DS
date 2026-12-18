@@ -1,0 +1,153 @@
+diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
+index affeb52..6559ca1 100644
+--- a/mednafen/wswan/v30mz.c
++++ b/mednafen/wswan/v30mz.c
+@@ -338,10 +338,61 @@ typedef struct
+    uint8 TF, IF, DF;
+ } v30mz_regs_t;
+ 
+-static void (*cpu_writemem20)(uint32,uint8) = NULL;
+-static uint8 (*cpu_readport)(uint32) = NULL;
+-static void (*cpu_writeport)(uint32, uint8) = NULL;
+-static uint8 (*cpu_readmem20)(uint32) = NULL;
++static void (*cpu_writemem20_p)(uint32,uint8) = NULL;
++static uint8 (*cpu_readport_p)(uint32) = NULL;
++static void (*cpu_writeport_p)(uint32, uint8) = NULL;
++static uint8 (*cpu_readmem20_p)(uint32) = NULL;
++
++/* VCkit (vckit-fast-memory.patch): every memory and I/O access used to go
++ * through the function pointers above, which the compiler can't inline.
++ * Normal cartridges now call the memory code directly (link-time
++ * optimisation can inline it), and RAM (bank 0) and ROM (banks 2-15) reads
++ * are done right here from page pointers that wswan-memory.c keeps up to
++ * date on every bank switch. WonderWitch carts (flash in bank 1, own
++ * handlers) keep the pointers. Same results: bank 1 (SRAM) and all writes
++ * still go through the full memory code. */
++extern uint8 wsRAM[65536];
++extern uint8 *vckit_rom_page[16];
++extern bool vckit_fast_mem;
++uint8 WSwan_readmem20(uint32 A);
++void WSwan_writemem20(uint32 A, uint8 V);
++uint8 WSwan_readport(uint32 number);
++void WSwan_writeport(uint32 IOPort, uint8 V);
++
++static INLINE uint8 cpu_readmem20(uint32 A)
++{
++   if(vckit_fast_mem)
++   {
++      uint32 bank = (A >> 16) & 0xF;
++      if(bank == 0)
++         return wsRAM[A & 0xFFFF];
++      if(bank >= 2)
++         return vckit_rom_page[bank][A & 0xFFFF];
++      return WSwan_readmem20(A);
++   }
++   return cpu_readmem20_p(A);
++}
++
++static INLINE void cpu_writemem20(uint32 A, uint8 V)
++{
++   if(vckit_fast_mem)
++      WSwan_writemem20(A, V);
++   else
++      cpu_writemem20_p(A, V);
++}
++
++static INLINE uint8 cpu_readport(uint32 port)
++{
++   return vckit_fast_mem ? WSwan_readport(port) : cpu_readport_p(port);
++}
++
++static INLINE void cpu_writeport(uint32 port, uint8 V)
++{
++   if(vckit_fast_mem)
++      WSwan_writeport(port, V);
++   else
++      cpu_writeport_p(port, V);
++}
+ 
+ #define PhysRead8(addr) cpu_readmem20(addr)
+ 
+@@ -552,11 +603,11 @@ static INLINE void i_real_popf(void)
+ 
+ void v30mz_init(uint8 (*readmem20)(uint32), void (*writemem20)(uint32,uint8), uint8 (*readport)(uint32), void (*writeport)(uint32, uint8))
+ {
+-   cpu_readmem20 = readmem20;
+-   cpu_writemem20 = writemem20;
++   cpu_readmem20_p = readmem20;
++   cpu_writemem20_p = writemem20;
+ 
+-   cpu_readport = readport;
+-   cpu_writeport = writeport;
++   cpu_readport_p = readport;
++   cpu_writeport_p = writeport;
+ }
+ 
+ void v30mz_reset(void)
+diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
+index 96e3bb2..45f6ced 100644
+--- a/mednafen/wswan/wswan-memory.c
++++ b/mednafen/wswan/wswan-memory.c
+@@ -57,6 +57,31 @@ static uint8 SoundDMATimer;
+ 
+ static uint8 BankSelector[4];
+ 
++/* VCkit (vckit-fast-memory.patch): where each 64 KB ROM bank (2-15) starts,
++ * the same sums as ReadMemCore below, redone on every bank switch, reset and
++ * state load, so the CPU core can read ROM without calling in here. */
++uint8 *vckit_rom_page[16];
++bool vckit_fast_mem;
++
++static bool IsWW;
++static void vckit_update_pages(void)
++{
++   uint32 bank;
++   uint32 mask = (rom_size >> 16) - 1;
++   vckit_fast_mem = !IsWW && wsCartROM;
++   if(!wsCartROM)
++      return;
++   for(bank = 2; bank < 16; bank++)
++   {
++      uint32 bank_num;
++      if(bank < 4)
++         bank_num = BankSelector[bank] & mask;
++      else
++         bank_num = ((((BankSelector[0] & 0xF) << 4) | bank) & mask);
++      vckit_rom_page[bank] = wsCartROM + (bank_num << 16);
++   }
++}
++
+ 
+ static bool language;
+ 
+@@ -421,10 +446,10 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
+                     ButtonReadLatch |= (WSButtonStatus >> 4) & 0xF;
+                  break;
+ 
+-      case 0xC0: BankSelector[0] = V & 0xF; break;
+-      case 0xC1: BankSelector[1] = V; break;
+-      case 0xC2: BankSelector[2] = V; break;
+-      case 0xC3: BankSelector[3] = V; break;
++      case 0xC0: BankSelector[0] = V & 0xF; vckit_update_pages(); break;
++      case 0xC1: BankSelector[1] = V; vckit_update_pages(); break;
++      case 0xC2: BankSelector[2] = V; vckit_update_pages(); break;
++      case 0xC3: BankSelector[3] = V; vckit_update_pages(); break;
+    }
+ 
+    if(ww && IOPort == 0xCE)
+@@ -517,6 +542,7 @@ void WSwan_MemoryReset(void)
+    wsRAM[0x75B3] = 0x31;
+ 
+    memset(BankSelector, 0, sizeof(BankSelector));
++   vckit_update_pages();
+ 
+    WW_FlashLock = 0;
+    WW_FWSM = 0;
+@@ -593,6 +619,7 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only)
+ 
+       for(A = 0xfe00; A <= 0xFFFF; A++)
+          WSwan_GfxWSCPaletteRAMWrite(A, wsRAM[A]);
++      vckit_update_pages();
+    }
+    return(1);
+ }

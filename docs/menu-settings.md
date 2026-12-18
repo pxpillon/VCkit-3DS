@@ -37,6 +37,14 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
 - RetroArch's `video_3ds_lcd_bottom` only turns the bottom screen's backlight on or off
   (`ctr_set_bottom_screen_enable`, a `gsp::Lcd` call). The game is always drawn on the top screen.
   Putting a GB game on the bottom screen would need a change to RetroArch's 3DS video driver.
+  Roxy wants it (2026-12-18). No existing option or fork does it (searched).
+- How it could work (not built): in `ctr_frame`'s normal path (`gfx/drivers/ctr_gfx.c`, the
+  `GPU_SetViewport(... drawbuffers.top.left ...)` before the game's `GPU_DrawArray`), draw into
+  `drawbuffers.bottom` with the bottom screen's scale vector instead, and keep the bottom-screen
+  touch menu from drawing over it. The bottom screen is 320x240, so a GB picture (160x144) fits
+  at 1x, or about 1.66x when stretched to full height. Master already draws to the bottom screen for
+  multi-screen cores (`ctr_views_draw`), so the pieces exist. The VCkit menu would then go on the
+  top screen, as Snes9x does with its "second screen".
 
 - Snes9x's "balanced" filter has no match in RetroArch. The menu can offer sharp/smooth for both
   and keep "balanced" as an extra for SNES.

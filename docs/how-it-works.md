@@ -646,6 +646,12 @@ inside stays MIT.
   without LTO, and `build.sh` turns LTO off for `CORE_PGO=use` on its own. The profile still fits: GCC
   instruments each file before LTO, and the build gives no mismatch or missing-profile warnings
   (checked with `-Wmissing-profile`). Which of the two is faster (0.2.3 LTO or 0.2.5 PGO) is for the log to say.
+  Result (0.2.5 Kirby log): ~57 FPS on average (up from ~52), a gameplay frame ~16.3-16.8 ms (limit 16.7), so
+  PGO is now the default (`CORE_PGO=use`). Trying LTO + PGO together again: the crash happens for every object
+  file that has real profile data (even the smallest), when the link step reads it back in. Tried and still
+  crashing: linking the object files directly instead of the archive, `-flto-partition=one`, no partial training,
+  `-fno-profile-values`, `-fno-ipa-profile`, `-fno-ipa-cp -fno-ipa-sra`. An older GCC can't read GCC 16's
+  profile files, so working around it would need a new recording.
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

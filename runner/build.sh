@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.2.5}"
+VERSION="${VERSION:-0.2.6}"
 # Optimisation level for the Gambatte core. Its Makefile uses O2 for the 3DS;
 # 0.1.6 tries O3 to see if it lowers the ~18 ms busy-scene frames on the o3ds.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -21,13 +21,13 @@ CORE_LTO="${CORE_LTO:-1}"
 #          lay out and inline the core for those paths. -fprofile-partial-training
 #          keeps code the recording never reached optimised as usual, so games
 #          other than the recorded one aren't slowed.
-CORE_PGO="${CORE_PGO:-off}"
+CORE_PGO="${CORE_PGO:-use}" # 0.2.5 was the fastest (Kirby ~57 FPS vs ~52 with LTO)
 # devkitARM's GCC 16.1 crashes (lto1 segfault in input_symtab, at the final
 # link) when the core is both LTO and -fprofile-use, with or without
 # -fprofile-partial-training. So a "use" build is without LTO. The profile
 # still fits: it was recorded with LTO on, but GCC instruments each file
 # before LTO, and the use build gives no mismatch warnings.
-[ "$CORE_PGO" = use ] && CORE_LTO=0
+[ "$CORE_PGO" = use ] && [ "${ALLOW_LTO_PGO:-0}" != 1 ] && CORE_LTO=0
 # CIA version: makerom allows at most 15 for the last number, so 0.1.15 was followed by 0.2.0
 IFS=. read -r MAJ MIN MIC <<< "$VERSION"
 GB_REV=c29be25df4e65241cb91830f138e2ef93a4cbdbd   # libretro/gambatte-libretro, tested

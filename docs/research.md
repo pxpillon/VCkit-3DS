@@ -37,6 +37,20 @@ What already exists, and how each VCkit piece is normally done.
   Clearing can remove sdiconhax (old menuhax). Not relevant on modern Luma.
 - Options for VCkit: tell users to run Cthulhu after updating an icon, or have the 3DS companion app do the same thing.
 
+## Per-CIA settings (implemented 2026-12-18)
+
+- Prior art: Asdolo's forwarder makers bake a `retroarch.cfg` into each CIA's RomFS and keep saves in
+  `sdmc:/retroarch/forwarders/<Title ID>/`. Official VC seems to pick 1:1 mode per launch (hold Start/Select),
+  not save it.
+- VCkit now does the same: settings live in `sdmc:/3ds/snes9x_3ds/vckit/<Title ID>/` (`settings.cfg`, `game.cfg`).
+  Starting choices from the app go in `romfs:/vckit/defaults.txt` with a `Stamp=` line. They are applied on
+  first launch and again only when the stamp changes, so in-game tweaks survive same-choice rebuilds.
+- Snes9x reads its config files strictly in order, so the app can't write a partial `settings.cfg` itself.
+  Hence the separate `defaults.txt`.
+- Saves stay in Snes9x's normal `saves/` folder (shared with the plain Snes9x app).
+- Tested in Azahar (built from source): separate folders per title ID, starting choices applied, tweak kept on
+  relaunch, new choices re-applied after rebuild. Azahar draws this Snes9x garbled (known, see matbo87 README).
+
 ## App signing (Android)
 
 - Android refuses updates signed with a different key ("App not installed").

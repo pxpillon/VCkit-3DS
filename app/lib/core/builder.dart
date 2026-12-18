@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'library.dart';
+import 'start_settings.dart';
 import 'roms.dart';
 
 class BuildRequest {
@@ -16,11 +17,13 @@ class BuildRequest {
     required this.year,
     required this.iconPng,
     required this.bannerPng,
+    this.start = const StartSettings(),
   });
 
   final RomEntry rom;
   final String title, subtitle, publisher, year;
   final Uint8List iconPng, bannerPng;
+  final StartSettings start;
 }
 
 class BuildError implements Exception {
@@ -138,6 +141,8 @@ class CiaBuilder {
       await _copyDir(Directory('${tpl.path}/romfs'), romfs);
       final romName = req.rom.romFileName;
       await File('${romfs.path}/vckit/$romName').create(recursive: true).then((f) => f.writeAsBytes(romBytes));
+      final defaults = req.start.toDefaultsFile();
+      if (defaults != null) await File('${romfs.path}/vckit/defaults.txt').writeAsString(defaults);
 
       onStep?.call('Making icon and banner…');
       await File('${work.path}/icon.png').writeAsBytes(req.iconPng);
@@ -177,7 +182,7 @@ class CiaBuilder {
       final cia = BuiltCia(
         id: id, title: req.title, subtitle: req.subtitle, publisher: req.publisher, year: req.year,
         system: req.rom.system.label, uniqueId: uid, romName: romName, builtAt: DateTime.now(),
-        build: build, romCrc: crc,
+        build: build, romCrc: crc, start: req.start,
       );
       await library.save(cia);
       return cia;

@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vckit/core/builder.dart';
 import 'package:vckit/core/library.dart';
 import 'package:vckit/core/roms.dart';
+import 'package:vckit/core/start_settings.dart';
 import 'dart:typed_data';
 
 void main() {
@@ -45,5 +46,16 @@ void main() {
     final old = BuiltCia(id: 'o', title: 't', subtitle: '', publisher: '', year: '', system: 'SNES',
         uniqueId: CiaBuilder.pickUniqueId(crc, []), romName: 'Game.sfc', builtAt: DateTime(2026));
     expect(CiaBuilder.pickUniqueId(crc, [old], romName: 'Game.sfc'), old.uniqueId);
+  });
+
+  test('Starting settings file: stable stamp, nothing when empty', () {
+    expect(const StartSettings().toDefaultsFile(), isNull);
+    final a = const StartSettings(gameScreen: 1, stretch: 3).toDefaultsFile()!;
+    expect(a, contains('GameScreen=1\n'));
+    expect(a, contains('ScreenStretch=3\n'));
+    expect(a, isNot(contains('ScreenFilter')));
+    expect(const StartSettings(gameScreen: 1, stretch: 3).toDefaultsFile(), a); // same choices, same stamp
+    expect(const StartSettings(gameScreen: 0, stretch: 3).toDefaultsFile()!.split('\n').first,
+        isNot(a.split('\n').first)); // new choices, new stamp
   });
 }

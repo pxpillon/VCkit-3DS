@@ -8,6 +8,7 @@ import '../app_state.dart';
 import '../core/art.dart';
 import '../core/builder.dart';
 import '../core/roms.dart';
+import '../core/start_settings.dart';
 import 'send_page.dart';
 
 class BuildPage extends StatefulWidget {
@@ -27,6 +28,7 @@ class _BuildPageState extends State<BuildPage> {
   Uint8List? customIcon, customBanner;
   Uint8List? iconPng, bannerPng;
   Timer? _debounce;
+  int? gameScreen, stretch, filter;
   bool building = false;
   String step = '';
 
@@ -39,6 +41,9 @@ class _BuildPageState extends State<BuildPage> {
       subtitle.text = prev.subtitle;
       publisher.text = prev.publisher;
       year.text = prev.year;
+      gameScreen = prev.start.gameScreen;
+      stretch = prev.start.stretch;
+      filter = prev.start.filter;
     }
     for (final c in [title, subtitle, year]) {
       c.addListener(_scheduleArt);
@@ -93,6 +98,7 @@ class _BuildPageState extends State<BuildPage> {
         BuildRequest(
           rom: widget.rom, title: title.text.trim(), subtitle: subtitle.text.trim(),
           publisher: publisher.text.trim(), year: year.text.trim(), iconPng: iconPng!, bannerPng: bannerPng!,
+          start: StartSettings(gameScreen: gameScreen, stretch: stretch, filter: filter),
         ),
         onStep: (t) { if (mounted) setState(() => step = t); },
       );
@@ -115,6 +121,19 @@ class _BuildPageState extends State<BuildPage> {
         child: TextField(
           controller: c, maxLength: max, keyboardType: type,
           decoration: InputDecoration(labelText: label, filled: true, fillColor: Colors.white, border: const OutlineInputBorder()),
+        ),
+      );
+
+  Widget _choice(String label, Map<int, String> options, int? value, ValueChanged<int?> onChanged) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: DropdownButtonFormField<int?>(
+          initialValue: value,
+          decoration: InputDecoration(labelText: label, filled: true, fillColor: Colors.white, border: const OutlineInputBorder()),
+          items: [
+            const DropdownMenuItem<int?>(value: null, child: Text('Same as my Snes9x')),
+            for (final e in options.entries) DropdownMenuItem<int?>(value: e.key, child: Text(e.value)),
+          ],
+          onChanged: onChanged,
         ),
       );
 
@@ -164,6 +183,21 @@ class _BuildPageState extends State<BuildPage> {
           _field(subtitle, 'Subtitle (second line)', max: 128),
           _field(publisher, 'Publisher', max: 64),
           _field(year, 'Release year', max: 4, type: TextInputType.number),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Starting video settings', style: TextStyle(fontWeight: FontWeight.bold)),
+                const Text('Used the first time this game opens. You can still change them in-game; '
+                    'they only reset if you pick different ones here and rebuild.',
+                    style: TextStyle(color: Colors.black54)),
+                const SizedBox(height: 10),
+                _choice('Screen', StartSettings.screens, gameScreen, (v) => setState(() => gameScreen = v)),
+                _choice('Stretch', StartSettings.stretches, stretch, (v) => setState(() => stretch = v)),
+                _choice('Filter', StartSettings.filters, filter, (v) => setState(() => filter = v)),
+              ]),
+            ),
+          ),
           const SizedBox(height: 6),
           FilledButton.icon(
             onPressed: building || iconPng == null || title.text.trim().isEmpty ? null : _build,

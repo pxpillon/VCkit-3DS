@@ -1,5 +1,5 @@
 diff --git a/frontend/drivers/platform_ctr.c b/frontend/drivers/platform_ctr.c
-index 2dbdfb9..c00b63f 100644
+index 2dbdfb97..c00b63f3 100644
 --- a/frontend/drivers/platform_ctr.c
 +++ b/frontend/drivers/platform_ctr.c
 @@ -140,6 +140,16 @@ static void frontend_ctr_get_env(int* argc, char* argv[],
@@ -20,10 +20,10 @@ index 2dbdfb9..c00b63f 100644
                        "ctr", sizeof(g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS]));
  
 diff --git a/os/ctr/ctr_system.c b/os/ctr/ctr_system.c
-index 73056cc..c361e22 100644
+index 73056cce..ffb5a1c4 100644
 --- a/os/ctr/ctr_system.c
 +++ b/os/ctr/ctr_system.c
-@@ -198,6 +198,87 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
+@@ -198,6 +198,89 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
  	return cmdbuf[1];
  }
  
@@ -54,12 +54,14 @@ index 73056cc..c361e22 100644
 +   fputs("audio_resampler = \"cc\"\n", f);
 +   /* A bigger sound buffer rides out short slow-downs instead of crackling. */
 +   fputs("audio_latency = \"128\"\n", f);
-+   /* Game Boy runs at 59.73 frames a second, the 3DS screen at 59.83. RetroArch
-+    * turns "dynamic rate control" off on consoles; without it the sound buffer
-+    * slowly drifts and runs dry now and then (a crackle). With it, the sound is
-+    * stretched a hair to match. The 3DS's refresh rate is known exactly, which
-+    * rate control needs. */
-+   fputs("audio_rate_control = \"true\"\n", f);
++   /* RetroArch after 1.22.2 has a new sound path that runs on its own thread,
++    * on by default wherever the driver allows it ("dsp" does; the emulator's
++    * fallback "csnd" doesn't, so it never showed there). On the old 3DS, music came
++    * out off-beat and hard to recognise. Back to the way stable RetroArch worked:
++    * sound handled once a frame, no rate control, no output-rate guessing. */
++   fputs("audio_threaded_pipeline = \"false\"\n", f);
++   fputs("audio_sink_rate_estimation = \"false\"\n", f);
++   fputs("audio_rate_control = \"false\"\n", f);
 +   /* RetroArch's 3DS default is 3D mode: with the slider up it draws every frame
 +    * twice, once per eye, for a 2D game. 1 = plain 2D. */
 +   fputs("video_3ds_display_mode = \"1\"\n", f);
@@ -111,7 +113,7 @@ index 73056cc..c361e22 100644
  void __system_initArgv(void)
  {
     int i;
-@@ -235,9 +316,21 @@ void __system_initArgv(void)
+@@ -235,9 +318,21 @@ void __system_initArgv(void)
     }
     else
     {

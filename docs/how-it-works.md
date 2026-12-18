@@ -338,9 +338,14 @@ Gambatte has no standalone 3DS app, so each game CIA is RetroArch with only the 
   - `global_core_options`, `core_options_path = "sdmc:/retroarch/vckit-core.opt"`: Gambatte's own
     settings live in VCkit's file, not in `config/Gambatte/` that a RetroArch already on the SD card uses.
   - `notification_show_autoconfig = "false"`: no "controller configured" popup; a real VC shows none.
-  - `audio_rate_control = "true"`: RetroArch leaves "dynamic rate control" off on consoles. The Game Boy
-    runs at 59.73 frames a second and the 3DS screen at 59.83, so without it the sound buffer drifts and
-    runs dry now and then (a crackle). With it, RetroArch stretches the sound a hair to match.
+  - `audio_threaded_pipeline`, `audio_sink_rate_estimation`, `audio_rate_control` all `"false"`:
+    RetroArch after the stable 1.22.2 has a rewritten sound system (tens of thousands of changed lines)
+    whose new threaded path is on by default wherever the driver supports it. The 3DS `dsp` driver does;
+    the emulator falls back to `csnd`, so the problem never showed there. On Roxy's o3ds the music came
+    out off-beat and barely recognisable in every build up to 1.0.7. These keys put sound back the way
+    stable RetroArch did it. (Building stable 1.22.2 itself fails with today's libctru.) A GBAtemp user
+    saw the same: Gambatte audio broken on a nightly, fine on stable.
+    Tried and dropped: turning rate control on (1.0.7) didn't help.
   - `video_3ds_display_mode = "1"`: plain 2D. RetroArch's 3DS default is 3D mode, which with the slider
     up draws every frame twice (once per eye).
   - `fps_show = "true"`: test builds only, to read the speed off a photo.

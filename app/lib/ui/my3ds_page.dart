@@ -1,9 +1,11 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
 import '../core/builder.dart';
+import '../core/hotspot.dart';
 import '../core/library.dart';
 import '../core/link.dart';
 import 'hotspot_page.dart';
@@ -38,10 +40,14 @@ class _My3dsPageState extends State<My3dsPage> {
     final found = await discover3ds();
     if (!mounted) return;
     if (found.isEmpty) {
+      final nets = (await Hotspot.allAddresses()).join(', ');
+      if (!mounted) return;
       setState(() {
         busy = false;
         message = "Couldn't find it. Is VCkit Link open on the 3DS, on the same Wi-Fi? "
-            'You can also type the address it shows. If your Wi-Fi keeps devices apart, use VCkit Wi-Fi below.';
+            'You can also type the address it shows. If your Wi-Fi keeps devices apart, use VCkit Wi-Fi below.\n\n'
+            'Searched on: $nets\n'
+            'Check "Searches heard" on the 3DS: 0 means the search never reached it.';
       });
       return;
     }
@@ -52,8 +58,9 @@ class _My3dsPageState extends State<My3dsPage> {
     setState(() { busy = true; if (!quiet) message = 'Connecting to $ip…'; });
     final c = LinkClient(ip, port);
     if (!await c.ping()) {
+      final why = quiet ? '' : await _whyUnreachable(ip, port);
       if (!mounted) return;
-      setState(() { busy = false; message = quiet ? null : "Couldn't reach $ip. Is VCkit Link open on the 3DS?"; });
+      setState(() { busy = false; message = quiet ? null : "Couldn't reach $ip.\n$why"; });
       return;
     }
     try {
@@ -69,6 +76,35 @@ class _My3dsPageState extends State<My3dsPage> {
             'If VCkit Link on the 3DS is older than v${AppState.instance.linkVersion}, update it below.\n$e';
       });
     }
+  }
+
+  /// A plain-words reason why the 3DS didn't answer, plus the tablet's networks, so one
+  /// screenshot is enough to tell what's wrong.
+  Future<String> _whyUnreachable(String ip, int port) async {
+    String reason;
+    try {
+      final sock = await Socket.connect(ip, port, timeout: const Duration(seconds: 4));
+      sock.destroy();
+      reason = 'The 3DS answered, but not like VCkit Link. Is something else using the 3DS?';
+    } on SocketException catch (e) {
+      final m = '${e.message} ${e.osError?.message ?? ''}'.toLowerCase();
+      if (m.contains('refused')) {
+        reason = 'The 3DS is there, but VCkit Link isn\'t open on it.';
+      } else if (m.contains('unreachable') || m.contains('no route')) {
+        reason = 'The tablet has no way to that address: the 3DS is on a different network, or the address is wrong.';
+      } else if (m.contains('timed out') || m.contains('timeout')) {
+        reason = 'No reply. The address may be wrong, or the Wi-Fi is keeping the devices apart.';
+      } else {
+        reason = 'Error: ${e.message} ${e.osError?.message ?? ''}';
+      }
+    } catch (e) {
+      reason = 'Error: $e';
+    }
+    final nets = await Hotspot.allAddresses();
+    final prefix = ip.replaceFirst(RegExp(r'\.\d+$'), '.');
+    final same = nets.any((n) => n.split(' ').last.startsWith(prefix));
+    return '$reason\n\nTablet networks: ${nets.join(', ')}'
+        '${same ? '' : '\nNone of them starts with $prefix, so the 3DS isn\'t on a network the tablet is on.'}';
   }
 
   Future<void> _typeIp() async {

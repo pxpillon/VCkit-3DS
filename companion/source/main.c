@@ -40,6 +40,44 @@ static char lastPath[40] = "";
 static size_t lastSent = 0, lastSize = 0;
 static int lastError = 0;
 
+// What the screen shows to help when the tablet can't connect.
+static char ssid[33] = "";
+static u32 netmask = 0;
+static int searchesHeard = 0;          // "Find my 3DS" packets that reached us
+static u32 lastSearchFrom = 0, lastRequestFrom = 0;
+static int dirty = 0;                  // bump to redraw
+
+// The 3DS's current address and network. gethostid() can keep showing the address of an
+// old network, so ask the network service directly.
+static u32 currentIp(void)
+{
+    SOCU_IPInfo info;
+    socklen_t len = sizeof(info);
+    if (SOCU_GetNetworkOpt(SOL_CONFIG, NETOPT_IP_INFO, &info, &len) == 0 && info.ip.s_addr) {
+        netmask = info.netmask.s_addr;
+        return info.ip.s_addr;
+    }
+    netmask = 0;
+    return (u32)gethostid();
+}
+
+static void readSsid(void)
+{
+    char buf[33] = {0};
+    u32 status = 0;
+    ssid[0] = '\0';
+    if (R_SUCCEEDED(ACU_GetWifiStatus(&status)) && status != 0 && R_SUCCEEDED(ACU_GetSSID(buf))) {
+        buf[32] = '\0';
+        snprintf(ssid, sizeof(ssid), "%s", buf);
+    }
+}
+
+static const char* ipText(u32 ip)
+{
+    struct in_addr a = {ip};
+    return inet_ntoa(a);
+}
+
 // ---- growing text buffer ----
 typedef struct { char* data; size_t len, cap; } Buf;
 
@@ -438,11 +476,20 @@ static void drawStatus(u32 ip, bool ok)
     if (!ok) {
         printf(" Couldn't start networking.\n Is Wi-Fi on?\n\n");
     } else {
-        struct in_addr a = {ip};
         printf(" Open VCkit on your tablet and\n tap \"Find my 3DS\".\n\n");
         if (ip == 0) printf(" \x1b[33mWaiting for Wi-Fi...\x1b[0m\n Not connected to a network yet.\n");
-        else printf(" This 3DS: \x1b[33m%s\x1b[0m\n", inet_ntoa(a));
-        printf(" Requests answered: %d\n", requests);
+        else {
+            printf(" This 3DS: \x1b[33m%s\x1b[0m\n", ipText(ip));
+            if (ssid[0]) printf(" Network:  %s\n", ssid);
+            if (netmask) printf(" Mask:     %s\n", ipText(netmask));
+        }
+        printf("\n Searches heard: %d", searchesHeard);
+        if (lastSearchFrom) printf(" (from %s)", ipText(lastSearchFrom));
+        printf("\n Requests answered: %d", requests);
+        if (lastRequestFrom) printf(" (from %s)", ipText(lastRequestFrom));
+        printf("\n");
+        if (ip && !searchesHeard && !requests)
+            printf("\n If the tablet can't find this 3DS,\n send a photo of this screen.\n");
         if (requests)
             printf(" Last: %s\n  sent %u of %u bytes%s\n", lastPath, (unsigned)lastSent, (unsigned)lastSize,
                    lastError ? " (send error)" : "");
@@ -456,6 +503,7 @@ int main(void)
     gfxInitDefault();
     consoleInit(GFX_TOP, NULL);
     amInit();
+    acInit();
 
     bool ok = false;
     int http = -1, udp = -1;
@@ -465,7 +513,8 @@ int main(void)
         udp = openSocket(SOCK_DGRAM, DISCOVERY_PORT);
         ok = true; // sockets that failed (no Wi-Fi yet) are retried in the loop
     }
-    u32 ip = ok ? (u32)gethostid() : 0;
+    u32 ip = ok ? currentIp() : 0;
+    readSsid();
     int shown = -1;
 
     while (aptMainLoop()) {
@@ -480,6 +529,9 @@ int main(void)
             if (n > 0) {
                 msg[n] = '\0';
                 if (strncmp(msg, "VCKIT?", 6) == 0) {
+                    searchesHeard++;
+                    lastSearchFrom = from.sin_addr.s_addr;
+                    dirty++;
                     char ans[48];
                     int m = snprintf(ans, sizeof(ans), "VCKIT! %d %d", HTTP_PORT, API_VERSION);
                     sendto(udp, ans, (size_t)m, 0, (struct sockaddr*)&from, fromLen);
@@ -488,11 +540,14 @@ int main(void)
 
             // serve whatever is waiting (the tablet asks for icons in a row)
             for (int served = 0; served < 8; served++) {
-            int client = accept(http, NULL, NULL);
+            struct sockaddr_in peer;
+            socklen_t peerLen = sizeof(peer);
+            int client = accept(http, (struct sockaddr*)&peer, &peerLen);
             if (client < 0) break;
             {
                 // never block the app on a slow or stuck tablet
                 fcntl(client, F_SETFL, fcntl(client, F_GETFL, 0) | O_NONBLOCK);
+                lastRequestFrom = peer.sin_addr.s_addr;
                 handleClient(client);
                 closeGracefully(client);
                 shown = -1; // redraw with the result
@@ -504,7 +559,11 @@ int main(void)
         // Every 2 s: has the 3DS joined, left or changed Wi-Fi? Then reopen the sockets on the new
         // network, so nobody has to restart VCkit Link after switching networks.
         if (ok && ++frames % 120 == 0) {
-            u32 now = (u32)gethostid();
+            u32 now = currentIp();
+            char oldSsid[33];
+            snprintf(oldSsid, sizeof(oldSsid), "%s", ssid);
+            readSsid();
+            if (strcmp(oldSsid, ssid) != 0) dirty++;
             if (now != ip || http < 0 || udp < 0) {
                 ip = now;
                 if (http >= 0) close(http);
@@ -515,9 +574,9 @@ int main(void)
             }
         }
 
-        if (shown != requests) {
+        if (shown != requests + dirty * 100000) {
             drawStatus(ip, ok);
-            shown = requests;
+            shown = requests + dirty * 100000;
         }
         gspWaitForVBlank();
     }
@@ -526,6 +585,7 @@ int main(void)
     if (udp >= 0) close(udp);
     socExit();
     free(socBuffer);
+    acExit();
     amExit();
     gfxExit();
     return 0;

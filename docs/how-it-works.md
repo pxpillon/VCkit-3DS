@@ -224,6 +224,20 @@ file names (no `/`, `\` or `..`), so the tablet can't reach other files.
 - Product code starting `CTR-P-V` + unique ID in VCkit's range.
 - "Up to date" compares the 3DS version with the newest build in the app.
 
+### What the screens show when something's wrong (Link 0.2.2, app 0.7.3)
+
+Network problems were costing many rounds of "try this, tell me what you see". Now one photo of each
+screen says where it breaks:
+
+- **3DS (VCkit Link):** its address, the Wi-Fi network's name (`ACU_GetSSID`) and mask, how many
+  "Find my 3DS" searches reached it and from which tablet address, and how many requests it answered
+  and from where. "Searches heard: 0" means nothing from the tablet arrived.
+- The address comes from the network service (`SOCU_GetNetworkOpt` / `NETOPT_IP_INFO`) instead of
+  `gethostid()`, which kept showing the home Wi-Fi address after the 3DS joined VCkit Wi-Fi.
+- **Tablet (My 3DS):** if Find my 3DS finds nothing, it lists the networks it searched on. If an
+  address doesn't answer, it says why in plain words (Link not open / no route to that network / no
+  reply) and whether that address is on any network the tablet is on.
+
 ### Lessons from real hardware (all fixed)
 
 - **Close connections gently.** Closing a socket right after sending can drop data the 3DS hasn't sent

@@ -440,7 +440,8 @@ static void drawStatus(u32 ip, bool ok)
     } else {
         struct in_addr a = {ip};
         printf(" Open VCkit on your tablet and\n tap \"Find my 3DS\".\n\n");
-        printf(" This 3DS: \x1b[33m%s\x1b[0m\n", inet_ntoa(a));
+        if (ip == 0) printf(" \x1b[33mWaiting for Wi-Fi...\x1b[0m\n Not connected to a network yet.\n");
+        else printf(" This 3DS: \x1b[33m%s\x1b[0m\n", inet_ntoa(a));
         printf(" Requests answered: %d\n", requests);
         if (requests)
             printf(" Last: %s\n  sent %u of %u bytes%s\n", lastPath, (unsigned)lastSent, (unsigned)lastSize,
@@ -462,7 +463,7 @@ int main(void)
     if (socBuffer && R_SUCCEEDED(socInit(socBuffer, SOC_BUFFER_SIZE))) {
         http = openSocket(SOCK_STREAM, HTTP_PORT);
         udp = openSocket(SOCK_DGRAM, DISCOVERY_PORT);
-        ok = http >= 0 && udp >= 0;
+        ok = true; // sockets that failed (no Wi-Fi yet) are retried in the loop
     }
     u32 ip = ok ? (u32)gethostid() : 0;
     int shown = -1;
@@ -499,11 +500,19 @@ int main(void)
             }
         }
 
-        // Wi-Fi may connect after we start: keep asking for our address until we have one.
         static int frames = 0;
-        if (ok && ip == 0 && ++frames % 60 == 0) {
-            ip = (u32)gethostid();
-            if (ip) shown = -1;
+        // Every 2 s: has the 3DS joined, left or changed Wi-Fi? Then reopen the sockets on the new
+        // network, so nobody has to restart VCkit Link after switching networks.
+        if (ok && ++frames % 120 == 0) {
+            u32 now = (u32)gethostid();
+            if (now != ip || http < 0 || udp < 0) {
+                ip = now;
+                if (http >= 0) close(http);
+                if (udp >= 0) close(udp);
+                http = openSocket(SOCK_STREAM, HTTP_PORT);
+                udp = openSocket(SOCK_DGRAM, DISCOVERY_PORT);
+                shown = -1;
+            }
         }
 
         if (shown != requests) {

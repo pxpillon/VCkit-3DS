@@ -6,6 +6,7 @@ import '../app_state.dart';
 import '../core/builder.dart';
 import '../core/library.dart';
 import '../core/link.dart';
+import 'hotspot_page.dart';
 import 'saves_page.dart';
 import 'send_page.dart';
 
@@ -40,7 +41,7 @@ class _My3dsPageState extends State<My3dsPage> {
       setState(() {
         busy = false;
         message = "Couldn't find it. Is VCkit Link open on the 3DS, on the same Wi-Fi? "
-            'You can also type the address it shows.';
+            'You can also type the address it shows. If your Wi-Fi keeps devices apart, use VCkit Wi-Fi below.';
       });
       return;
     }
@@ -170,6 +171,12 @@ class _My3dsPageState extends State<My3dsPage> {
                 if (link != null && !link!.hasSaves)
                   const Padding(padding: EdgeInsets.only(top: 8),
                       child: Text('Update VCkit Link to sync saves.', style: TextStyle(color: Colors.deepOrange))),
+                if (link == null)
+                  TextButton.icon(
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HotspotPage())),
+                    icon: const Icon(Icons.wifi_tethering),
+                    label: const Text("Can't connect? Use VCkit Wi-Fi"),
+                  ),
                 if (link == null || linkOutdated) ...[
                   const SizedBox(height: 12),
                   Text(

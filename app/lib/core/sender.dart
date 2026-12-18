@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'hotspot.dart';
+
 /// Tiny web server that lets FBI download CIAs from this device over Wi-Fi.
 /// Runs only while the app is open.
 class CiaServer {
@@ -40,6 +42,8 @@ class CiaServer {
 
   /// This device's address on the local Wi-Fi.
   static Future<String?> localIp() async {
+    final hs = await Hotspot.address(); // VCkit Wi-Fi on: the 3DS is on that network
+    if (hs != null) return hs;
     final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
     String? fallback;
     for (final i in ifaces) {

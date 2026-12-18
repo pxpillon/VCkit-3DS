@@ -201,7 +201,7 @@ The 3DS applies them only when the stamp differs from the one it last applied.
 
 | Request | Answer |
 |---|---|
-| `GET /info` | `{"app":"VCkit Link","api":1}`. Used to check it's really VCkit Link. |
+| `GET /info` | `{"app":"VCkit Link","api":2,"time":…}`. Used to check it's really VCkit Link. |
 | `GET /titles` | Every installed SD app: ID, version, product code, name, long name, publisher. |
 | `GET /smdh/<16-hex title id>` | That title's raw SMDH (names + icons). The tablet decodes the 48×48 icon. |
 | `GET /save/stat?name=N` | For `snes9x_3ds/saves/N.srm`: exists, size, date, CRC32. (API 2+) |
@@ -235,6 +235,9 @@ file names (no `/`, `\` or `..`), so the tablet can't reach other files.
   served as `vckit-link-<version>.cia`, so a new version is always a new download. My 3DS also says
   when Link on the 3DS is out of date.
 - **`SO_REUSEADDR`:** lets Link reopen its port right after a restart.
+- **Wi-Fi can change while Link is open.** Every 2 seconds Link checks the 3DS's address. If it
+  appears or changes (joined Wi-Fi late, switched to VCkit Wi-Fi), Link reopens its sockets on the new
+  network. With no network it shows "Waiting for Wi-Fi…" instead of an address of 0.0.0.0. (0.2.1)
 
 ## 4. Save sync (VCkit games ↔ RetroArch on the tablet)
 
@@ -259,6 +262,33 @@ Safety rules:
 Where the tablet save is: the newest match from the save finder (see above). If there is none, the
 app uses `RetroArch/saves/<the file RetroArch opens>.srm`. A game can't be running on the 3DS while
 VCkit Link is open (the 3DS runs one app at a time), but RetroArch should be closed on the tablet.
+
+## 5. VCkit Wi-Fi (when the home Wi-Fi blocks the tablet ↔ 3DS)
+
+**The problem:** many routers (mesh systems, ISP boxes, guest networks) block devices on the same
+Wi-Fi from talking to each other ("AP isolation"). Both devices get internet, but the tablet can't
+reach the 3DS: the QR download sits at 0 bytes and Find my 3DS finds nothing. Apps can't switch that
+off; only the router's settings can.
+
+**The fix:** the tablet makes its own small Wi-Fi network and the 3DS joins it. Then nothing sits
+between them.
+
+- `MainActivity.kt` calls Android's `WifiManager.startLocalOnlyHotspot`. This is the official way for
+  an app to make a hotspot. It needs no mobile data and gives no internet; it only links the two devices.
+- Android picks the network name, password and band. Apps aren't allowed to choose them. The app shows
+  them in big text to type into the 3DS (Internet Settings → Manual Setup → Search for an Access Point).
+- The 3DS's connection test fails (no internet). That's expected; the 3DS still joins.
+- `hotspot.dart` asks for the permission it needs: "Nearby Wi-Fi devices" on Android 13+, location on
+  older versions (Android's rule, not ours).
+- While VCkit Wi-Fi is on, the QR code and Find my 3DS use the hotspot's address
+  (`CiaServer.localIp` prefers it).
+
+Not yet confirmed on real hardware:
+- **Band.** The original 3DS only does 2.4 GHz. If Android puts the hotspot on 5 GHz only, the 3DS won't
+  see it. Apps can't pick the band.
+- **WPA3.** The 3DS can't join WPA3-only networks. The page warns if Android chose that.
+- **Same name each time?** The name and password may change every time it's started. If so, the 3DS
+  needs the new one each time.
 
 ## Building everything
 

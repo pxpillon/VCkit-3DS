@@ -41,17 +41,25 @@ back to Private (Settings > Danger Zone > Change visibility) when she's done. Cl
   Tapping the bottom screen crashed once (RetroArch's 3DS bottom-screen touch menu). Startup slow.
 - Colour correction: leave at Gambatte default (her call, it's taste).
 
-### What she wants next
+### What she wants next: one VCkit menu for every emulator
 
-Each VCkit emulator gets its own stripped menu with QoL (save states, video settings, etc.), with
-settings in easy-to-find per-game folders. Agreed direction so far (not built):
-- Can't reuse Snes9x 3DS's menu in RetroArch: Snes9x license is non-commercial, RetroArch is GPL; and
-  the menu code is tied to Snes9x.
-- Instead: restyle RetroArch's own 3DS bottom-screen menu (bottom_assets, picture files) to look like the
-  SNES VC games with our own art; fix its crash; trim RetroArch's menu with the `menu_show_*`,
-  `quick_menu_show_*`, `settings_show_*` keys to Resume / Save State / Load State / Restart / Close +
-  Video, Audio, Controls, Gambatte options. Per-game folder like `sdmc:/3ds/vckit/<TitleID>/`
-  (settings + states); in-game saves stay shared for sync. She hadn't confirmed this plan yet.
+Roxy's plan (2026-12-18): take the bare emulators (no UI of their own) and build **one VCkit menu** that
+both use, looking and working the same; where settings overlap (screen size, filter, volume, save
+states...) they are the same settings in the same place.
+
+- Clean on licenses if the menu is **our own code under a permissive licence (MIT or zlib)**: that can be
+  linked into both the Snes9x build (non-commercial licence) and the RetroArch build (GPL). Don't copy
+  Snes9x 3DS's menu code (`3dsmenu.cpp`/`3dsui.cpp`) or RetroArch's menu code into it.
+- Suggested shape (not built, not researched yet): a small C library, e.g. `menu/` in this repo, that draws
+  on the bottom screen (citro2d or plain framebuffer) and talks to each emulator through a few hooks:
+  pause/resume, save/load state (slot), reset, quit, screenshot for the state preview, and get/set for
+  each setting. Each emulator gets a thin adapter (Snes9x: its own state/settings calls; RetroArch:
+  `command_event(CMD_EVENT_SAVE_STATE...)` and its settings struct). The emulator's own menu is
+  disabled or never opened.
+- Per-game files in one easy place, e.g. `sdmc:/3ds/vckit/<TitleID>/` (settings + states), the same layout
+  for SNES and GB. In-game saves stay where tablet sync finds them.
+- Research first: how other 3DS projects do a shared overlay/menu, and what Snes9x 3DS and RetroArch's 3DS
+  port need to hand the bottom screen over.
 - Then: GB/GBC builds in the Android app (like SNES).
 
 ### Networking (paused, she's sick of it)

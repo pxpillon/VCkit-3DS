@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.10)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.11)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -532,6 +532,16 @@ inside stays MIT.
   3DS DSP mixes at 32728 Hz, so `cc` makes it shrink by just over 2:1, while Snes9x and RetroArch hand it
   ~32 kHz. The core supports switching at run time and reports the new rate
   (`RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`), which the runner now follows.
+- **The pops, found (0.1.11):** Roxy's recording (Kirby Tilt 'n' Tumble, 20 s) showed the emulator's
+  output sitting around -22000 instead of 0 (silence parked at -23031): a huge DC offset. A real Game Boy
+  removes it with a capacitor (a high-pass filter); without one, every time a sound channel switches on or
+  off the level steps and stays, which is heard as a pop. Gambatte's `cc` resampler has that filter, but
+  `Makefile.libretro` builds it with `-DCC_RESAMPLER_NO_HIGHPASS`, so it was off (and 0.1.9's clamp was in
+  code that never ran). `runner/core-patches/cc-resampler-highpass-on.patch` turns it back on, with
+  0.1.9's clamp (the filter's own overshoot bug, which may be why it was switched off). Running the same
+  filter over the recording on the PC: mean -21902 -> -4, the silence goes to 0, 13 samples clamped in
+  20 s. Also: when the sound queue runs dry, the filler now holds the last sample instead of jumping to 0.
+  Note: the "sudden jumps" count in the log also counts normal square-wave edges; it isn't a pop counter.
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

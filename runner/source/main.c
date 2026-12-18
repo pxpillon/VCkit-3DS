@@ -20,7 +20,7 @@
 #include <time.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.10"
+#define RUNNER_VERSION "0.1.11"
 #ifndef CORE_OPT
 #define CORE_OPT "O2"
 #endif
@@ -624,7 +624,15 @@ static void audio_push(void)
    if (queued == 0 && free_buf)
    {
       audio_dry_count++;
-      memset(free_buf->data_pcm16, 0, staged * 4);
+      {
+         /* Hold the last sample rather than jump to 0: a jump is a click */
+         size_t k;
+         for (k = 0; k < staged; k++)
+         {
+            free_buf->data_pcm16[k * 2]     = last_l;
+            free_buf->data_pcm16[k * 2 + 1] = last_r;
+         }
+      }
       free_buf->nsamples = staged;
       DSP_FlushDataCache(free_buf->data_pcm16, staged * 4);
       ndspChnWaveBufAdd(0, free_buf);

@@ -1,0 +1,13 @@
+diff --git a/Makefile.libretro b/Makefile.libretro
+index b7bd88a..66c7692 100644
+--- a/Makefile.libretro
++++ b/Makefile.libretro
+@@ -682,7 +682,7 @@ include Makefile.common
+ 
+ OBJECTS := $(SOURCES_CXX:.cpp=.o) $(SOURCES_C:.c=.o)
+ 
+-DEFINES := -D__LIBRETRO__ $(PLATFORM_DEFINES) -DHAVE_STDINT_H -DHAVE_INTTYPES_H -DCC_RESAMPLER_NO_HIGHPASS
++DEFINES := -D__LIBRETRO__ $(PLATFORM_DEFINES) -DHAVE_STDINT_H -DHAVE_INTTYPES_H
+ 
+ ifeq ($(VIDEO_RGB565), 1)
+    DEFINES += -DVIDEO_RGB565

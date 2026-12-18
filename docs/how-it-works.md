@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.13)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.14)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -564,6 +564,16 @@ inside stays MIT.
   Also from that recording: `sinc` peaked at ~12800 where `cc` reached ~26000 (Roxy: "quieter"), so the
   DC blocker now doubles it (clamped); and the WAV header now has the real rate (it said 65536 for a
   32768 recording).
+- **Second core: off again (0.1.14).** The 0.1.13 log (Kirby): on core 1 the resampler took ~9.5 ms at
+  our 45% share, and everything on core 0 got slower: the emulator by ~3 ms a frame, the picture hand-off
+  0.2 -> 0.6 ms, the rest of the loop 0.3 -> 1.4 ms. On the old 3DS both cores share the memory bus, so the
+  gain was eaten (Kirby stayed at ~48-52 FPS). The code stays, switched off (`USE_CORE1_SOUND`), for the New
+  3DS. Next idea: blipper already only works on sample *changes* (`blipper_push_samples` skips repeats);
+  each change costs one multiply per filter tap (32), so a 16-tap filter bank would halve it; the bank is a
+  baked table, to be regenerated with Themaister's original blipper generator (MIT) after checking it
+  reproduces the 32-tap table exactly.
+  Also: **L/R while paused** now switches the picture filter in every game (in tilt games L/R set the level
+  while playing).
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

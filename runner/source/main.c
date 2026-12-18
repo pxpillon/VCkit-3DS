@@ -21,9 +21,10 @@
 #include <math.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.13"
+#define RUNNER_VERSION "0.1.14"
 
 static void dlog(const char *fmt, ...); /* the debug log, below */
+#define USE_CORE1_SOUND 0
 #ifndef CORE_OPT
 #define CORE_OPT "O2"
 #endif
@@ -1467,7 +1468,13 @@ int main(void)
    }
 
    gambatte_prof_clock = prof_clock;
-   snd_thread_start();
+   /* 0.1.14: off again. The 0.1.13 log (Kirby): on core 1 the resampler took
+    * ~9.5 ms at our 45% share, and everything on core 0 got slower (the
+    * emulator ~3 ms a frame, the picture hand-off 0.2 -> 0.6 ms, the rest
+    * 0.3 -> 1.4 ms): on the old 3DS both cores share the memory bus, so the
+    * gain was eaten. Kept for the New 3DS, where it may pay off. */
+   if (USE_CORE1_SOUND)
+      snd_thread_start();
    retro_set_environment(environment);
    retro_set_video_refresh(video_refresh);
    retro_set_audio_sample(audio_sample);
@@ -1555,9 +1562,11 @@ int main(void)
          frame_events |= EV_SLIDE;
       /* The Game Boy has no L or R: free to cycle the picture filter,
        * or in tilt games, to set the level */
+      /* While paused, L/R switches the filter in every game (0.1.14: in tilt
+       * games L/R set the level while playing) */
       if (!paused && tilt_game && (hidKeysDown() & (KEY_L | KEY_R)))
          tilt_set_level();
-      else if (!paused && (hidKeysDown() & (KEY_L | KEY_R)))
+      else if (hidKeysDown() & (KEY_L | KEY_R))
       {
          filter_step(hidKeysDown() & KEY_R ? 1 : -1);
          dlog("filter: %s", filter_names[filter_mode]);

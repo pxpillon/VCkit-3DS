@@ -20,7 +20,7 @@
 #include <time.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.8"
+#define RUNNER_VERSION "0.1.9"
 #ifndef CORE_OPT
 #define CORE_OPT "O2"
 #endif

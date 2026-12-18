@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.8)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.9)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -513,6 +513,15 @@ inside stays MIT.
   `build.sh` now sets `CORE_OPT` (default `O3`) and the log says which was used, so the busy-scene
   frame time can be compared with the 0.1.4 log. `-O3` isn't always faster on the ARM11 (it makes more
   code, and the CPU's instruction cache is small), so this is measured, not assumed.
+- **Audio pops (0.1.9):** Roxy heard pops in loud music (RetroArch's Gambatte too), but the log showed
+  the sound queue almost never ran dry (2 times in 7 minutes), so the cause was in the sound itself.
+  Gambatte's `cc` resampler (the cheap one used on the 3DS) ends with a high-pass filter that removes the
+  Game Boy's DC offset; its result went straight into a 16-bit sample. Gambatte's mix reaches about
+  +-30720 (4 channels x 15 x 512, `sound.cpp`), and on sharp edges the filter overshoots past +-32767,
+  so the value wrapped round to the opposite extreme: a full-scale click. A PC test (a +-30000 square
+  wave through `CC_renderaudio`) showed 104 wraps; with `runner/core-patches/cc-resampler-clamp.patch`
+  the output saturates instead and the jumps stay within the waveform (+-20000 and below were never
+  affected, which is why quiet parts sounded fine).
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

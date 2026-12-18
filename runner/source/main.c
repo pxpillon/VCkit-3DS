@@ -6,6 +6,7 @@
  * RetroArch's format (so tablet sync keeps working). The VCkit menu (menu/)
  * is left out until the core runs smoothly: a tap just pauses (0.1.2).
  * Test builds write a debug log to sdmc:/3ds/vckit/debug.txt (0.1.3).
+ * Saves and the log are written by a background thread (0.1.4).
  * How and why: docs/how-it-works.md, section 8. */
 #include <3ds.h>
 #include <citro2d.h>
@@ -19,7 +20,7 @@
 #include <time.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.3"
+#define RUNNER_VERSION "0.1.4"
 
 /* Room for the core and, later, the menu's drawing code */
 u32 __stacksize__ = 256 * 1024;
@@ -214,12 +215,11 @@ static void dlog(const char *fmt, ...)
       log_buf[log_len++] = '\n';
 }
 
-/* Returns how long the write took, in ticks */
-static u64 log_flush(void)
+/* Writes what has collected straight away (start, errors, quit) */
+static void log_flush(void)
 {
-   u64 t0 = svcGetSystemTick();
    if (!log_f || !log_len)
-      return 0;
+      return;
    if (log_dropped)
    {
       char tmp[64];
@@ -232,7 +232,99 @@ static u64 log_flush(void)
       fwrite(log_buf, 1, log_len, log_f);
    fflush(log_f);
    log_len = 0;
-   return svcGetSystemTick() - t0;
+}
+
+/* ---------- Background writer ---------- */
+/* 0.1.3's log showed each save write stalling the game for ~130 ms and each
+ * log write for 10-50 ms: the SD card is slow, and the game waited for it.
+ * Now the game only copies the data (well under 1 ms) and a second thread
+ * writes it. That thread has a lower priority than the game, so it only gets
+ * the CPU while the game waits for the screen; the slow part (the SD card
+ * itself) happens in the system's file service, not on our CPU time. */
+static Thread     io_thread;
+static LightEvent io_wake;
+static volatile bool io_quit;
+static volatile bool io_save_busy, io_log_busy;
+static u8   *io_save_copy, *io_rtc_copy;
+static size_t io_save_len, io_rtc_len;
+static char  io_log_copy[sizeof(log_buf)];
+static size_t io_log_len;
+/* Results, reported in the log by the game thread (the log isn't shared) */
+static volatile float io_save_ms, io_log_ms;
+static volatile int   io_save_done, io_save_ok, io_log_done;
+
+static void io_main(void *arg)
+{
+   (void)arg;
+   for (;;)
+   {
+      LightEvent_Wait(&io_wake);
+      if (io_save_busy)
+      {
+         u64 t0 = svcGetSystemTick();
+         bool ok;
+         mkdirs(SAVE_DIR);
+         ok = write_file(save_path, io_save_copy, io_save_len);
+         if (io_rtc_len)
+            write_file(rtc_path, io_rtc_copy, io_rtc_len);
+         io_save_ms = (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000.0f);
+         io_save_ok = ok;
+         io_save_done++;
+         io_save_busy = false;
+      }
+      if (io_log_busy)
+      {
+         u64 t0 = svcGetSystemTick();
+         if (log_f)
+         {
+            fwrite(io_log_copy, 1, io_log_len, log_f);
+            fflush(log_f);
+         }
+         io_log_ms = (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000.0f);
+         io_log_done++;
+         io_log_busy = false;
+      }
+      if (io_quit)
+         break;
+   }
+}
+
+static void io_start(void)
+{
+   s32 prio = 0x30;
+   svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+   LightEvent_Init(&io_wake, RESET_ONESHOT);
+   /* Same CPU core as the game (core 0), one step lower priority */
+   io_thread = threadCreate(io_main, NULL, 16 * 1024, prio + 1 < 0x3F ? prio + 1 : 0x3F, 0, false);
+}
+
+/* Waits for anything still being written, then stops the thread */
+static void io_stop(void)
+{
+   if (!io_thread)
+      return;
+   io_quit = true;
+   LightEvent_Signal(&io_wake);
+   threadJoin(io_thread, U64_MAX);
+   threadFree(io_thread);
+   io_thread = NULL;
+}
+
+/* Hands the collected log lines to the writer (every 5 seconds) */
+static void log_flush_async(void)
+{
+   if (!io_thread)
+   {
+      log_flush();
+      return;
+   }
+   if (!log_f || !log_len || io_log_busy)
+      return; /* still writing the last batch: these lines wait 5 more seconds */
+   memcpy(io_log_copy, log_buf, log_len);
+   io_log_len = log_len;
+   log_len = 0;
+   io_log_busy = true;
+   LightEvent_Signal(&io_wake);
 }
 
 static void log_open(void)
@@ -496,6 +588,8 @@ static void audio_push(void)
 
 /* ---------- Saves (RetroArch's format: <rom>.srm and <rom>.rtc) ---------- */
 static u32 save_hash;
+static size_t io_save_len_max;
+static u8 io_rtc_buf[64];
 
 static u32 hash_bytes(const u8 *p, size_t n)
 {
@@ -533,7 +627,23 @@ static void saves_write(bool force)
    h = hash_bytes(ram, n);
    if (!force && h == save_hash)
       return;
+   if (!force && io_thread && io_save_copy && n <= io_save_len_max && rn <= sizeof(io_rtc_buf))
    {
+      /* In the background: copy now, the writer thread does the slow part */
+      if (io_save_busy)
+         return; /* the last one is still being written: try again next time */
+      memcpy(io_save_copy, ram, n);
+      io_save_len = n;
+      io_rtc_len  = (rtc && rn) ? rn : 0;
+      if (io_rtc_len)
+         memcpy(io_rtc_copy, rtc, rn);
+      save_hash    = h;
+      io_save_busy = true;
+      LightEvent_Signal(&io_wake);
+      return;
+   }
+   {
+      /* On quit (the writer has been stopped): straight away */
       u64 t0 = svcGetSystemTick();
       bool ok;
       mkdirs(SAVE_DIR);
@@ -596,11 +706,12 @@ static u64 diag_t0, loop_prev;
  * wait = time inside draw_frame: building the picture plus waiting for the
  * screen's refresh. With core + other well under 16.7 ms, a late frame there
  * points at the GPU or the screen sync, not the emulator. */
-enum { EV_LOG = 1, EV_SAVE = 2, EV_TOUCH = 4, EV_SLIDE = 8 };
+enum { EV_LOG = 1, EV_SAVE = 2, EV_TOUCH = 4, EV_SLIDE = 8, EV_LATE = 16 };
 static struct { float core, gpu, other, wait; int events; } last_frame;
 static float wait_sum, wait_max;
 static int stutters_logged_this_second;
 static int frame_events; /* EV_* that happened in the frame being run */
+static int late_count;   /* frames that missed their screen refresh this second */
 
 static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
 {
@@ -627,6 +738,11 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
                last_frame.events & EV_TOUCH ? "  touch" : "",
                last_frame.events & EV_SLIDE ? "  sliding" : "");
    }
+   else if ((last_frame.events & EV_LATE) && stutters_logged_this_second++ < 20)
+      dlog("late: frame shown one refresh late (core %.1f, gpu %.1f, other %.1f)%s%s",
+            last_frame.core, last_frame.gpu, last_frame.other,
+            last_frame.events & EV_LOG  ? "  log handed over" : "",
+            last_frame.events & EV_SAVE ? "  save handed over" : "");
    loop_prev = t_start;
    last_frame.core  = core;
    last_frame.gpu   = up;
@@ -635,18 +751,19 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
    if (osGetTime() - diag_t0 >= 1000)
    {
       snprintf(diag_line, sizeof(diag_line),
-            "%d FPS  core %.1f/%.1f ms (gpu %.1f/%.1f)  other %.1f/%.1f\nmissed %d  sound dry %d  queue %d%s",
+            "%d FPS  core %.1f/%.1f ms (gpu %.1f/%.1f)  other %.1f/%.1f\nlate %d  missed %d  sound dry %d  queue %d%s",
             diag.frames, diag.core_sum / diag.frames, diag.core_max,
             diag.up_sum / diag.frames, diag.up_max,
-            diag.draw_sum / diag.frames, diag.draw_max, diag.missed,
+            diag.draw_sum / diag.frames, diag.draw_max, late_count, diag.missed,
             audio_dry_count, audio_queue_now, audio_ok ? "" : "  NO SOUND: run DSP1 once");
-      dlog("second: %d frames, core %.1f/%.1f ms, gpu %.1f/%.1f, other %.1f/%.1f, wait %.1f/%.1f, missed %d, sound dry %d, queue %d",
+      dlog("second: %d frames, core %.1f/%.1f ms, gpu %.1f/%.1f, other %.1f/%.1f, wait %.1f/%.1f, late %d, missed %d, sound dry %d, queue %d",
             diag.frames, diag.core_sum / diag.frames, diag.core_max,
             diag.up_sum / diag.frames, diag.up_max,
             diag.draw_sum / diag.frames, diag.draw_max,
-            wait_sum / diag.frames, wait_max, diag.missed,
+            wait_sum / diag.frames, wait_max, late_count, diag.missed,
             audio_dry_count, audio_queue_now);
       wait_sum = wait_max = 0;
+      late_count = 0;
       stutters_logged_this_second = 0;
       memset(&diag, 0, sizeof(diag));
       audio_dry_count = 0;
@@ -692,6 +809,30 @@ static void draw_centered(const C2D_Text *t, float x, float y, float size, u32 c
    C2D_DrawText(t, C2D_WithColor | C2D_AlignCenter, x, y, 0.6f, size, size, color);
 }
 
+/* Waiting for the screen's refresh (vsync).
+ * 0.1.3's log: the emulator takes ~12.7 ms a frame on average, but busy
+ * moments take 16-19 ms, just over one refresh (16.7 ms). citro2d's usual
+ * C3D_FRAME_SYNCDRAW always waits for the *next* refresh after it is called,
+ * so a frame that was 0.5 ms late waited a whole extra refresh: 33 ms, the
+ * game ran at half speed for that frame, and the sound ran short.
+ * Now, like RetroArch's 3DS driver (gspWaitForEvent(VBlank0, false) in
+ * ctr_gfx.c: "wait on the *current* VBlank0 event"): if a refresh already
+ * went by while the emulator ran, don't wait at all; the late frame shows one
+ * refresh later and the quicker frames after it catch up. The game keeps its
+ * speed and the sound keeps flowing; a busy stretch runs at ~55 FPS instead
+ * of dropping to 30. */
+static u32 vbl_last;
+static bool wait_vsync(void)
+{
+   u32 now = C3D_FrameCounter(0);
+   bool late = now != vbl_last;
+   if (!late)
+      while (C3D_FrameCounter(0) == now)
+         gspWaitForAnyEvent();
+   vbl_last = C3D_FrameCounter(0);
+   return late;
+}
+
 static void draw_frame(bool paused)
 {
    static char shown_line[160];
@@ -709,7 +850,12 @@ static void draw_frame(bool paused)
       C2D_TextOptimize(&txt_diag);
    }
 
-   C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+   if (wait_vsync() && !paused)
+   {
+      late_count++;
+      frame_events |= EV_LATE;
+   }
+   C3D_FrameBegin(0);
 
    /* Top screen: the game slides down off it as slide goes 0 -> 1 */
    C2D_TargetClear(top_target, C2D_Color32(0, 0, 0, 255));
@@ -925,6 +1071,12 @@ int main(void)
    }
    saves_load();
    dlog("save: %s (%u bytes)", save_path, (unsigned)retro_get_memory_size(RETRO_MEMORY_SAVE_RAM));
+   io_save_len_max = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+   if (io_save_len_max)
+      io_save_copy = (u8*)malloc(io_save_len_max);
+   io_rtc_copy = io_rtc_buf;
+   io_start();
+   dlog("background writer: %s", io_thread ? "on" : "FAILED to start (writing in the game thread)");
    audio_init();
    dlog("sound: %s, played at %.1f Hz (screen %.4f Hz / game %.4f fps)",
          audio_ok ? "on" : "OFF", audio_base_rate, SCREEN_HZ, core_fps);
@@ -981,10 +1133,23 @@ int main(void)
          }
          if (fps_frames % 300 == 150)
          {
-            u64 t = log_flush(); /* every 5 seconds, between the save checks */
+            log_flush_async(); /* every 5 seconds, between the save checks */
             frame_events |= EV_LOG;
-            if (t / TICKS_PER_MS > 2.0f)
-               dlog("log write took %.1f ms", t / TICKS_PER_MS);
+         }
+      }
+      {
+         static int save_seen, log_seen;
+         if (io_save_done != save_seen)
+         {
+            save_seen = io_save_done;
+            dlog("save written in the background (%u bytes): %s, took %.1f ms",
+                  (unsigned)io_save_len, io_save_ok ? "ok" : "FAILED", io_save_ms);
+         }
+         if (io_log_done != log_seen)
+         {
+            log_seen = io_log_done;
+            if (io_log_ms > 2.0f)
+               dlog("log written in the background, took %.1f ms", io_log_ms);
          }
       }
       slide_update();
@@ -1004,6 +1169,8 @@ int main(void)
    if (!quit_requested)
       dlog("closed from the HOME menu or power button");
 
+   io_stop(); /* finishes anything still being written */
+   log_flush();
    saves_write(true);
    retro_unload_game();
    retro_deinit();
@@ -1013,6 +1180,7 @@ out:
    dlog("end");
    log_close();
    free(rom);
+   free(io_save_copy);
    C2D_TextBufDelete(text_buf);
    C2D_TextBufDelete(static_buf);
    C2D_Fini();

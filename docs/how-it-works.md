@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.3)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.4)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -435,9 +435,19 @@ inside stays MIT.
   filter (bilinear off by default), scaled to fit the screen height or by whole steps.
   The transfer must not flip the rows (`GX_TRANSFER_FLIP_VERT(0)`): with the flip the picture was
   upside down on hardware (0.1.0).
-- **Timing:** one game frame per screen refresh (`C3D_FRAME_SYNCDRAW`), like the real VC: the 3DS screen
-  is ~59.83 Hz and a Game Boy ~59.73 Hz, so the game runs 0.17% fast but never drops or repeats a
-  frame.
+- **Timing:** one game frame per screen refresh, like the real VC: the 3DS screen is ~59.83 Hz and a
+  Game Boy ~59.73 Hz, so the game runs 0.17% fast.
+  **Late frames (0.1.4):** Roxy's first debug log (Sour Crystal, o3ds) showed the emulator takes ~12.7 ms
+  a frame on average but 16-19 ms in busy moments, just over one refresh (16.7 ms). Up to 0.1.3 we used
+  citro2d's `C3D_FRAME_SYNCDRAW`, which (citro3d `renderqueue.c`, `C3D_FrameSync`) always waits for the
+  *next* refresh after it is called: a frame 0.5 ms late waited a whole extra refresh (33 ms), so the
+  game ran at half speed for that frame and the sound ran short. Busy stretches dropped to 30 FPS.
+  Now `wait_vsync()` checks citro3d's refresh counter (`C3D_FrameCounter(0)`): if a refresh already went
+  by while the emulator ran, it doesn't wait; the late frame shows one refresh later, and the quicker
+  frames after it catch up. This is what RetroArch's 3DS driver does (`ctr_gfx.c`:
+  `gspWaitForEvent(GSPGPU_EVENT_VBlank0, false)`, "just wait on the *current* VBlank0 event"), which is
+  why RetroArch felt smoother. The log counts these as `late`; `missed` is now only a frame over 1.5
+  refreshes.
 - **Sound (ndsp):** each frame's sound goes into one DSP buffer. It is played at the core's rate x
   (59.83 / 59.73) to match, plus a small correction (at most 0.5%) that keeps ~4 buffers queued. If the
   queue runs dry, one frame of silence is queued first so it refills instead of crackling. No DSP
@@ -473,6 +483,13 @@ inside stays MIT.
   `/luma/screenshots/` the same way.
 - **What other o3ds emulators do** (for the next step): Snes9x 3DS raises the app's share of the
   second CPU core (`APT_SetAppCpuTimeLimit(45)`) and runs its sound mixing in a thread there.
+- **Background writer (0.1.4):** the same log showed every save write stalling the game ~130 ms (Pokémon
+  changes its save memory often, so this hit every 10 seconds) and every log write 10-50 ms: the SD card
+  is slow and the game waited for it. Now the game thread only copies the data (32 KB, well under
+  1 ms) and hands it to a second thread (`io_main`), one priority step lower on the same CPU core, so
+  it only runs while the game waits for the screen; the slow part happens inside the system's file
+  service. If a write is still going when the next one is due, the next one waits its turn. On quit the
+  thread is stopped (it finishes first) and the final save is written directly.
 - **Saves:** RetroArch's format and folder: `sdmc:/retroarch/cores/savefiles/Gambatte/<rom>.srm`, and
   `<rom>.rtc` for games with a clock (RetroArch keeps the clock in its own file too). Saves from the
   RetroArch test builds carry over; tablet sync stays the same. Written about every 10 seconds if the

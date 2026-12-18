@@ -68,7 +68,7 @@ states...) they are the same settings in the same place.
 
 ### Next: own Game Boy runner + Super Game Boy (decided 2026-12-18)
 
-- Drop RetroArch for GB: our own small libretro host (`runner/`, **test 0.1.2: 0.1.1 ran but stuttered badly; 0.1.2 has the menu stubbed out (Roxy: dummy menu until finalised) and on-screen timings to find the cause; 0.1.3 adds a debug log at sdmc:/3ds/vckit/debug.txt that Roxy fetches with ftpd + an FTP app on the tablet and attaches in chat**, see how-it-works.md section 8) that links the Gambatte
+- Drop RetroArch for GB: our own small libretro host (`runner/`, **test 0.1.2: 0.1.1 ran but stuttered badly; 0.1.2 has the menu stubbed out (Roxy: dummy menu until finalised) and on-screen timings to find the cause; 0.1.3 adds a debug log at sdmc:/3ds/vckit/debug.txt that Roxy fetches with ftpd + an FTP app on the tablet and attaches in chat; 0.1.4 fixes what the first log showed: late frames no longer wait a whole extra refresh (RetroArch's way), saves and log written by a background thread. Next if still not smooth: the core itself (~12.7 ms avg, 16-19 ms peaks on o3ds), e.g. -O3 or Snes9x's second-core trick**, see how-it-works.md section 8) that links the Gambatte
   core directly: video (top/bottom + slide), ndsp audio locked to the 3DS refresh (59.83 vs GB 59.73),
   input, saves in RetroArch's format (`<rom>.srm` + `<rom>.rtc`, same folder as now) so tablet sync works.
 - GB colorization default: the game's GBC palette (`gambatte_gb_colorization = GBC`).

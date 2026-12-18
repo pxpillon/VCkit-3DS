@@ -134,6 +134,12 @@ Roxy wants WonderSwan next: it ran badly on her o3ds (most likely RetroArch's Be
   - It can already be tried on a 3DS through DS mode (TWiLight Menu++): that shows how fast its core is
     without any porting.
 - **Other options seen:** SwanGBA (FluBBa's GBA version), DualSwan / WonDerS (old DS emulator).
+- **Other bases looked at as "translate and shrink" candidates** (GameTechWiki's table; licences there are partly
+  garbled): ares (ISC, cycle-accurate, heavy C++), Mesen2 (GPLv3, accurate, heavy C++), StoicGoose (MIT, C#,
+  Windows), Cygne / Oswan (2002-era, Cygne GPL; Beetle Cygne is its descendant). The accurate ones are built for
+  PCs and would need far more speed work than Beetle; StoicGoose would be a full rewrite from C#.
+  Plan: Beetle Cygne in the runner first (a libretro core, like Gambatte: days, not weeks), profile on the
+  o3ds, then speed up the slow parts with our own code, using ideas learned from NitroSwan.
 
 ## Sources
 

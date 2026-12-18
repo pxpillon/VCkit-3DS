@@ -20,7 +20,7 @@
 #include <time.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.6"
+#define RUNNER_VERSION "0.1.7"
 #ifndef CORE_OPT
 #define CORE_OPT "O2"
 #endif
@@ -828,11 +828,19 @@ static void text_once(C2D_Text *t, const char *s)
  * so only the edges between pixels blend. mGBA's 3DS port does exactly this
  * and uses 3x by default ("Bilinear (ultrasharp)"; 2x is "pixelated"), with a
  * render-to-texture target in VRAM, as TheXTech's 3DS port does too.
- * L or R while playing cycles the modes, to compare; kept per game. */
-enum { FILTER_SHARP3, FILTER_SHARP2, FILTER_NEAREST, FILTER_BILINEAR, FILTER_INTEGER, FILTER_COUNT };
+ * L or R while playing cycles the modes, to compare; kept per game.
+ * 2x was dropped in 0.1.7 (Roxy: barely different from 3x). Higher than 3x
+ * doesn't help: shrinking a picture to less than half its size with bilinear
+ * skips pixels, which brings the wiggle back (4x = 576 rows into 240), and a
+ * 4x picture needs a 1024-tall texture, past the GPU's viewport limit of
+ * 1016 rows (the erratum noted in mGBA's 3DS port). A non-whole step like
+ * 3.5x would make the first, sharp step uneven again. */
+enum { FILTER_SHARP3, FILTER_NEAREST, FILTER_BILINEAR, FILTER_INTEGER, FILTER_COUNT };
 static const char *filter_names[FILTER_COUNT] = {
-   "Sharp bilinear 3x", "Sharp bilinear 2x", "Nearest (sharp pixels)",
+   "Sharp bilinear 3x", "Nearest (sharp pixels)",
    "Bilinear (smooth)", "Integer 1x (small, perfect pixels)" };
+/* Stored by name, so the file stays right if modes are added or removed */
+static const char *filter_keys[FILTER_COUNT] = { "sharp3", "nearest", "bilinear", "integer" };
 static int filter_mode = FILTER_SHARP3;
 static C3D_Tex pre_tex;               /* the whole-number scaled picture */
 static C3D_RenderTarget *pre_target;
@@ -843,7 +851,7 @@ static int filter_prescale(void)
 {
    if (!pre_target)
       return 0;
-   return filter_mode == FILTER_SHARP3 ? 3 : filter_mode == FILTER_SHARP2 ? 2 : 0;
+   return filter_mode == FILTER_SHARP3 ? 3 : 0;
 }
 
 static void filter_apply(void)
@@ -868,9 +876,9 @@ static void filter_init(void)
 
 static void filter_save(void)
 {
-   char p[300], t[8];
+   char p[300], t[16];
    snprintf(p, sizeof(p), "%s/filter.txt", game_dir);
-   snprintf(t, sizeof(t), "%d\n", filter_mode);
+   snprintf(t, sizeof(t), "%s\n", filter_keys[filter_mode]);
    write_small_file(p, t);
 }
 
@@ -878,13 +886,16 @@ static void filter_load(void)
 {
    char p[300];
    FILE *f;
+   char w[16];
    int m;
    snprintf(p, sizeof(p), "%s/filter.txt", game_dir);
    if ((f = fopen(p, "r")))
    {
-      if (fscanf(f, "%d", &m) == 1 && m >= 0 && m < FILTER_COUNT)
-         filter_mode = m;
-      fclose(f);
+      if (fscanf(f, "%15s", w) == 1)
+         for (m = 0; m < FILTER_COUNT; m++)
+            if (!strcmp(w, filter_keys[m]))
+               filter_mode = m;
+      fclose(f); /* anything else (0.1.5/0.1.6 stored numbers): the default */
    }
 }
 

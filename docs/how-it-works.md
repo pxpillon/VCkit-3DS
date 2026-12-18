@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.6)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.7)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -443,8 +443,11 @@ inside stays MIT.
   "pixelated"; it leaves out nearest because "it always looks bad"); the render-to-texture setup
   (`C3D_TexInitVRAM`, `C3D_RenderTargetCreateFromTex` with a 16-bit depth buffer, the same subtexture
   layout as the game texture) follows TheXTech's 3DS port. Test modes, cycled with **L / R** while
-  playing (the Game Boy has no L/R): sharp bilinear 3x, 2x, nearest, bilinear, integer 1x. The name shows
-  for 2 seconds; the choice is kept in `sdmc:/3ds/vckit/<TitleID>/filter.txt`.
+  playing (the Game Boy has no L/R): sharp bilinear 3x, nearest, bilinear, integer 1x. 2x was dropped in 0.1.7
+  (Roxy: barely different from 3x). Above 3x doesn't help: bilinear shrinking to under half size skips
+  pixels (the wiggle comes back), and 4x needs a texture taller than the GPU's 1016-row viewport limit;
+  a non-whole step (3.5x) makes the sharp first step uneven again. The name shows
+  for 2 seconds; the choice is kept in `sdmc:/3ds/vckit/<TitleID>/filter.txt` (by name since 0.1.7).
 - **Timing:** one game frame per screen refresh, like the real VC: the 3DS screen is ~59.83 Hz and a
   Game Boy ~59.73 Hz, so the game runs 0.17% fast.
   **Late frames (0.1.4):** Roxy's first debug log (Sour Crystal, o3ds) showed the emulator takes ~12.7 ms

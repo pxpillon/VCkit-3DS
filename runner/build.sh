@@ -5,7 +5,10 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.1.5}"
+VERSION="${VERSION:-0.1.6}"
+# Optimisation level for the Gambatte core. Its Makefile uses O2 for the 3DS;
+# 0.1.6 tries O3 to see if it lowers the ~18 ms busy-scene frames on the o3ds.
+CORE_OPT="${CORE_OPT:-O3}"
 IFS=. read -r MAJ MIN MIC <<< "$VERSION"
 GB_REV=c29be25df4e65241cb91830f138e2ef93a4cbdbd   # libretro/gambatte-libretro, tested
 WORK="${WORK:-$HERE/work}"
@@ -18,15 +21,16 @@ if [ ! -d "$WORK/gb" ]; then
   git -C "$WORK/gb" fetch -q --depth 1 https://github.com/libretro/gambatte-libretro "$GB_REV"
   git -C "$WORK/gb" checkout -q FETCH_HEAD
 fi
+sed -i "s/-O[0-9s] -DNDEBUG/-$CORE_OPT -DNDEBUG/" "$WORK/gb/Makefile.libretro"
 docker run --rm -v "$WORK/gb":/src -w /src devkitpro/devkitarm:latest \
-  make -f Makefile.libretro platform=ctr -j"$(nproc)"
+  sh -c "make -f Makefile.libretro platform=ctr clean >/dev/null && make -f Makefile.libretro platform=ctr -j$(nproc)"
 cp "$WORK/gb/gambatte_libretro_ctr.a" "$HERE/core/"
 # The helpers the core expects its host to provide (RetroArch has them built in)
 rm -rf "$HERE/core/libretro-common"
 cp -r "$WORK/gb/libgambatte/libretro-common" "$HERE/core/"
 
 # 2. The runner (the VCkit menu joins once the core runs smoothly)
-$DOCKER sh -c "cd /src/runner && make"
+$DOCKER sh -c "cd /src/runner && make clean >/dev/null && make CORE_OPT=$CORE_OPT"
 
 # 3. The CIA
 T="$WORK/cia"; rm -rf "$T"; mkdir -p "$T/romfs/vckit"

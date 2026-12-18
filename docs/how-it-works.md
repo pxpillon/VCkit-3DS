@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.5)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.6)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -500,6 +500,16 @@ inside stays MIT.
   it only runs while the game waits for the screen; the slow part happens inside the system's file
   service. If a write is still going when the next one is due, the next one waits its turn. On quit the
   thread is stopped (it finishes first) and the final save is written directly.
+- **What the 0.1.4 log showed (6 minutes, Sour Crystal):** background writing works (saves took ~200 ms
+  and logs up to 130 ms, none of it stalled the game). Left over: (1) every swipe stalled 35-45 ms,
+  because `screen.txt` was still written on the game thread; 0.1.6 sends it, and `filter.txt`, through
+  the writer too (`write_small_file`). (2) Busy scenes need ~18.4 ms of emulator time per frame, more
+  than one refresh (16.7 ms), so they ran at ~51 FPS: no stutter, but slightly slow. (3) Two one-off
+  spikes (115 ms and 53 ms) inside the emulator with nothing else going on; cause unknown, still logged.
+- **Core optimisation (0.1.6, an experiment):** Gambatte's Makefile builds for the 3DS with `-O2`;
+  `build.sh` now sets `CORE_OPT` (default `O3`) and the log says which was used, so the busy-scene
+  frame time can be compared with the 0.1.4 log. `-O3` isn't always faster on the ARM11 (it makes more
+  code, and the CPU's instruction cache is small), so this is measured, not assumed.
 - **Saves:** RetroArch's format and folder: `sdmc:/retroarch/cores/savefiles/Gambatte/<rom>.srm`, and
   `<rom>.rtc` for games with a clock (RetroArch keeps the clock in its own file too). Saves from the
   RetroArch test builds carry over; tablet sync stays the same. Written about every 10 seconds if the

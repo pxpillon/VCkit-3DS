@@ -2,8 +2,9 @@
 # Run inside the devkitpro/devkitarm Docker image (see build.sh).
 CORE    ?= core/gambatte_libretro_ctr.a
 ARCH    := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+CORE_OPT ?= O2
 CFLAGS  := -O2 -Wall $(ARCH) -ffunction-sections -fdata-sections -D__3DS__ \
-           -I$(DEVKITPRO)/libctru/include
+           -I$(DEVKITPRO)/libctru/include -DCORE_OPT='"$(CORE_OPT)"'
 LDFLAGS := -specs=3dsx.specs $(ARCH) -Wl,--gc-sections -L$(DEVKITPRO)/libctru/lib
 LIBS    := $(CORE) -lcitro2d -lcitro3d -lctru -lm
 # libretro-common: helpers the core calls (file paths, file streams, strings).

@@ -20,7 +20,10 @@
 #include <time.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.5"
+#define RUNNER_VERSION "0.1.6"
+#ifndef CORE_OPT
+#define CORE_OPT "O2"
+#endif
 
 /* Room for the core and, later, the menu's drawing code */
 u32 __stacksize__ = 256 * 1024;
@@ -251,6 +254,10 @@ static size_t io_log_len;
 /* Results, reported in the log by the game thread (the log isn't shared) */
 static volatile float io_save_ms, io_log_ms;
 static volatile int   io_save_done, io_save_ok, io_log_done;
+/* Small settings files (screen.txt, filter.txt). 0.1.4's log: writing
+ * screen.txt on the game thread made every swipe stall 35-45 ms. */
+static char io_small_path[300], io_small_data[64];
+static volatile bool io_small_busy;
 
 static void io_main(void *arg)
 {
@@ -270,6 +277,16 @@ static void io_main(void *arg)
          io_save_ok = ok;
          io_save_done++;
          io_save_busy = false;
+      }
+      if (io_small_busy)
+      {
+         FILE *f = fopen(io_small_path, "w");
+         if (f)
+         {
+            fputs(io_small_data, f);
+            fclose(f);
+         }
+         io_small_busy = false;
       }
       if (io_log_busy)
       {
@@ -307,6 +324,31 @@ static void io_stop(void)
    threadJoin(io_thread, U64_MAX);
    threadFree(io_thread);
    io_thread = NULL;
+}
+
+/* A small settings file, written in the background when the writer runs */
+static void write_small_file(const char *path, const char *text)
+{
+   FILE *f;
+   if (io_thread)
+   {
+      int tries = 0;
+      while (io_small_busy && tries++ < 50)
+         svcSleepThread(1000000); /* 1 ms: only if two changes come at once */
+      if (!io_small_busy)
+      {
+         snprintf(io_small_path, sizeof(io_small_path), "%s", path);
+         snprintf(io_small_data, sizeof(io_small_data), "%s", text);
+         io_small_busy = true;
+         LightEvent_Signal(&io_wake);
+         return;
+      }
+   }
+   if ((f = fopen(path, "w")))
+   {
+      fputs(text, f);
+      fclose(f);
+   }
 }
 
 /* Hands the collected log lines to the writer (every 5 seconds) */
@@ -659,7 +701,6 @@ static void saves_write(bool force)
 /* ---------- Moving the game between screens ---------- */
 static void move_game(int to_bottom)
 {
-   FILE *f;
    char p[300];
    if (to_bottom == game_on_bottom)
       return;
@@ -669,11 +710,7 @@ static void move_game(int to_bottom)
    slide_start    = osGetTime();
    /* Kept with the game's other settings, so the menu shows it too */
    snprintf(p, sizeof(p), "%s/screen.txt", game_dir);
-   if ((f = fopen(p, "w")))
-   {
-      fputs(to_bottom ? "bottom\n" : "top\n", f);
-      fclose(f);
-   }
+   write_small_file(p, to_bottom ? "bottom\n" : "top\n");
 }
 
 static void slide_update(void)
@@ -831,14 +868,10 @@ static void filter_init(void)
 
 static void filter_save(void)
 {
-   char p[300];
-   FILE *f;
+   char p[300], t[8];
    snprintf(p, sizeof(p), "%s/filter.txt", game_dir);
-   if ((f = fopen(p, "w")))
-   {
-      fprintf(f, "%d\n", filter_mode);
-      fclose(f);
-   }
+   snprintf(t, sizeof(t), "%d\n", filter_mode);
+   write_small_file(p, t);
 }
 
 static void filter_load(void)
@@ -1190,7 +1223,8 @@ int main(void)
       struct retro_system_av_info av;
       retro_get_system_info(&si);
       retro_get_system_av_info(&av);
-      dlog("core: %s %s, rom %u bytes", si.library_name, si.library_version, (unsigned)rom_len);
+      dlog("core: %s %s, rom %u bytes, built with -%s", si.library_name, si.library_version,
+         (unsigned)rom_len, CORE_OPT);
       dlog("core picture %ux%u at %.4f fps, sound %.0f Hz", av.geometry.base_width,
             av.geometry.base_height, av.timing.fps, av.timing.sample_rate);
    }

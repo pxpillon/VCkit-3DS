@@ -45,18 +45,24 @@ APP_VERSION_MINOR = 0
 APP_VERSION_MICRO = 0
 EOF
 
-# 4. Build banner.bnr from banner.png + the repo's existing sound, using bannertool.
-#    (Done inside the devkitARM container below so the host needs nothing installed.)
+# 4. Build bannertool (MIT) and make banner.bnr from our banner.png + a sound.
+#    The devkitARM image doesn't ship bannertool, so we build it on the host.
+BT="$WORK/bannertool"
+if [ ! -x "$BT/b/bannertool" ]; then
+  git clone -q --depth 1 --recurse-submodules https://github.com/carstene1ns/3ds-bannertool "$BT"
+  cmake -S "$BT" -B "$BT/b" -DCMAKE_BUILD_TYPE=Release >/dev/null
+  cmake --build "$BT/b" -j"$(nproc)"
+fi
+BANNER_WAV="${BANNER_WAV:-$HERE/assets/banner.wav}"
+"$BT/b/bannertool" makebanner -i "$HERE/assets/banner.png" -a "$BANNER_WAV" \
+  -o "$SRC/resources/banner.bnr"
 
 # 5. Compile the emulator and wrap it into a CIA with makerom.
 docker run --rm -v "$SRC":/src -w /src devkitpro/devkitarm:latest bash -c '
   set -e
   git config --global --add safe.directory "*"
-  if [ -f /src/resources/banner.wav ] && command -v bannertool >/dev/null; then
-    bannertool makebanner -i resources/banner.png -a resources/banner.wav -o resources/banner.bnr
-  fi
   make -j"$(nproc)" cia
 '
 
-cp "$SRC"/output/*.cia "$OUT/vckit-test.cia"
+cp "$SRC"/output/src.cia "$OUT/vckit-test.cia"
 echo "Built: $OUT/vckit-test.cia"

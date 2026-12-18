@@ -378,6 +378,40 @@ Gambatte has no standalone 3DS app, so each game CIA is RetroArch with only the 
 - Tested in Azahar: boots straight in, full speed, the save survives a restart, `vckit.cfg` used.
 - Real o3ds, first test: slow and crackling, but that run used her existing RetroArch's settings/core.
 
+## 7. The VCkit menu (`menu/`), prototype
+
+One in-game menu for every emulator VCkit ships. Plan and decisions: `docs/menu-design.md`;
+settings list: `docs/menu-settings.md`. Not in any CIA yet.
+
+- **Licence:** MIT (`menu/LICENSE`), our own code, so it can go into both the Snes9x build
+  (non-commercial licence) and the RetroArch build (GPL). Built on **LVGL** 9.6.1 (MIT), fetched by
+  `menu/get-lvgl.sh` (not committed). Settings for LVGL: `menu/lv_conf.h` (LVGL's template with
+  content on, a 192 KB memory pool, Montserrat 12/14/18 fonts, examples off).
+- **Shape (`vckit_menu.h`):** the menu draws into a 320x240 RGB565 picture in memory (`vkm_pixels`).
+  It knows nothing about the emulator or the GPU. The adapter calls `vkm_frame` once a frame with
+  the touch and buttons, shows the picture on the bottom screen, and does what the `vkm_host`
+  callbacks ask (resume, save/load state, reset, quit, a setting changed, slot info).
+  - **Why a picture in memory:** both emulators already show their own menus that way (Snes9x
+    draws into the screen memory, RetroArch's RGUI into a texture), and it lets the same code run
+    on a PC.
+  - The picture buffer is aligned to 64 bytes: LVGL silently draws nothing into an unaligned one.
+- **Pages:** main (Resume, Save state, Load state, Reset, Settings, Quit), save/load (five slots with
+  the state's picture and date; empty slots can't be loaded), settings (rows of `< value >`, grouped,
+  only the ones for this system), "are you sure" for Reset and Quit.
+- **Input:** touch (tap, drag to scroll) and buttons (D-pad moves, A picks, B goes back; on the
+  settings page Left/Right change the value). The back arrow in the top bar also goes back.
+- **Settings file:** `menu.cfg`, `key=value` lines, value = index of the choice. Read at start,
+  written on every change. The table `vkm_settings` lists each setting, its choices, its default
+  and which systems show it.
+- **Gestures while the game runs** (`vkm_gesture_update`): the adapter feeds it the touch every frame;
+  when the touch ends it reports a tap (open the menu) or a swipe up/down (move the game) if the
+  finger moved 50+ pixels up or down. Shared so both emulators behave the same.
+- **PC preview:** `make preview` in `menu/`, then `build/preview <dir> gb|snes` saves each page as an
+  image. Used to show Roxy the look before a 3DS build.
+- **3DS check:** `make 3ds` (in the devkitARM Docker image) builds the menu as a static library.
+  Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
+  memory (LVGL's pool and the picture).
+
 ## Building everything
 
 | What | How |

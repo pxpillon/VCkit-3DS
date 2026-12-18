@@ -52,6 +52,8 @@ In-game saves stay where they are now, so tablet sync still finds them.
   never clashes with a game. Each game's settings can add a button combo for it as well.
 - **Every emulator VCkit ships can show its game on either screen.** Where an emulator can't
   (RetroArch could not before 1.0.10), VCkit's build of it adds it, as `ctr_gfx.c` does for RetroArch.
+- **The move is animated**: the game picture slides between the screens (about a third of a
+  second). Costs almost nothing: the GPU draws the same picture a bit further over each frame.
 - Considered and dropped: hold to swap (swipe is quicker and says where the game goes), L + R / L + Down (game buttons), the Circle Pad (Snes9x uses it as the
   D-pad by default).
 

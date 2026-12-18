@@ -729,7 +729,7 @@ inside stays MIT.
 - Not yet: SGB sound, overlay images, aspect ratio choices, button combos, the FPS
   counter is always on in test builds.
 
-## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.3)
+## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.4)
 
 Roxy's next console after Game Boy (2026-12-19): WonderSwan ran badly in RetroArch on her o3ds. The core is
 **Beetle Cygne** (libretro/beetle-wswan-libretro, Mednafen's WonderSwan, GPLv2, plain C), pinned at commit
@@ -921,6 +921,55 @@ cost. That is a guess until measured, so this build only measures; the game runs
   how many lines had a background, a foreground and sprites, and how many sprites were looked at.
 - **Time per layer:** in one drawn frame of 8, `wsScanline` reads the clock between its parts: background,
   foreground, sprites, colour pass. Sampling keeps the clock calls from slowing the game down.
+
+### What 0.1.3 measured (Roxy's logs, 2026-12-19)
+
+Gameplay seconds (drawn frames over 12 ms): Kerorican 139 s, Klonoa 75 s. Per WonderSwan frame:
+
+| | Kerorican (colour) | Klonoa (mono) |
+|---|---|---|
+| Drawn frame / hidden frame | 15.8 / 8.1 ms | 16.7 / 8.0 ms |
+| ARM cycles, drawn / hidden | 4.22 M / 2.16 M | 4.45 M / 2.15 M |
+| ARM instructions, drawn / hidden | 2.04 M / 0.85 M | 2.24 M / 0.79 M |
+| Cycles waiting for instructions / data (drawn) | 0.73 M / 1.04 M | 0.69 M / 1.06 M |
+| Data cache read / write misses (drawn) | 8,850 / 5,850 | 7,110 / 4,930 |
+| V30 instructions; CPU cycles halted (of 40,704) | 5,340; 25,250 | 5,560; 28,500 |
+| Drawing: background, foreground, sprites, colour pass | 2.5, 1.9, 1.3, 1.3 ms | 3.1, 3.6, 1.2, 0.9 ms |
+
+What it says:
+- The cycle counter runs at the CPU clock (268 MHz: 4.22 M cycles in 15.8 ms). (Its start-up calibration in
+  the log is wrong: it was measured during a sleep, when the CPU stops and the counter with it.)
+- **Memory is a cost but not the main one.** About a third of the cycles are waits (for instructions from the
+  16 KB instruction cache, and for data), the rest is executing instructions. So cutting instructions matters
+  as much as cutting cache misses.
+- **The CPU side is the odd part:** a hidden frame (no drawing) runs only ~5,400 V30 instructions, the V30 is
+  halted for 60-70% of its time, and still costs 8 ms and ~0.8 M ARM instructions, about 150 ARM
+  instructions per V30 instruction. Something around the CPU costs far more than the instructions. Sound
+  was checked on PC with a test program playing all 4 channels: under 4 us a frame, so not that.
+- **The real target:** each screen refresh needs one drawn frame plus about 0.26 hidden ones (1.26
+  WonderSwan frames a refresh). With ~1 ms for the rest of the loop, a new picture every refresh needs drawn
+  + 0.26 x hidden under ~15.5 ms. Now it is 15.8-16.7 + 2.1, about 18-19 ms, so about 3 ms short.
+- The log's "sprites looked at" was wrong in 0.1.3 (its counter landed in the foreground code). Fixed in
+  0.1.4 as "sprite rows drawn".
+
+### Faster drawing and CPU-side measuring (0.1.4)
+
+- **Whole tile rows** (`render.patch`): a tile row is 8 bytes in the tile cache, read as two 32-bit words.
+  A row with no see-through pixel (checked with the zero-byte bit trick on both words) is copied whole
+  (8-byte copy, palette byte set for all 8); a row that is all see-through is skipped; only mixed rows go pixel
+  by pixel. Foreground rows get the foreground mark (0x10) by OR-ing both words. The window test is only done
+  when a foreground window is on.
+- **Sprites:** the tests that are the same for the whole sprite (see-through colour 0, in front of the
+  foreground, inside or outside the sprite window) are worked out once per sprite instead of per pixel, and
+  sprites off the line or off the screen are dropped before their tile is fetched.
+- **Colour pass:** two pixels per 32-bit store (the picture's rows are 4-byte aligned).
+- **Checked:** the 20,000 random-screen test gives 0 differences against the original renderer, with and
+  without the measuring patch; the full-core test (299 random-code ROMs, picture, sound and RAM) and the
+  game-switch test (197 ROMs) give 0 differences too. On PC this cuts 5-20% of the drawing instructions
+  (most in black-and-white modes); the 3DS log decides.
+- **CPU-side measuring** (`zz-measure.patch`): in one hidden frame of 8, the time inside `v30mz_execute`
+  and inside the sound updates, and the rest of the frame; every second, the memory writes, slow memory
+  reads (bank 1 / not the fast path), port writes and reads, sound updates and sound steps per frame.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

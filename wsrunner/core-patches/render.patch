@@ -1,5 +1,5 @@
 diff --git a/mednafen/wswan/gfx.c b/mednafen/wswan/gfx.c
-index d1d5ee7..637dcbc 100644
+index d1d5ee7..1c66d5b 100644
 --- a/mednafen/wswan/gfx.c
 +++ b/mednafen/wswan/gfx.c
 @@ -36,6 +36,11 @@ static uint32 wsCols[16][16];
@@ -22,23 +22,31 @@ index d1d5ee7..637dcbc 100644
  }
  
  void WSwan_GfxWrite(uint32 A, uint8 V)
-@@ -328,6 +334,15 @@ void WSwan_SetPixelFormat(int depth, uint32 mono_start, uint32 mono_end)
+@@ -328,13 +334,34 @@ void WSwan_SetPixelFormat(int depth, uint32 mono_start, uint32 mono_end)
           }
  
     WSwan_SetMonoPalette(depth, mono_start, mono_end);
 +   vckit_col_dirty = true;
-+}
-+
+ }
+ 
 +static INLINE bool vckit_row_empty(const uint8 *r)
 +{
 +   uint32 a, b;
 +   memcpy(&a, r, 4);
 +   memcpy(&b, r + 4, 4);
 +   return !(a | b);
- }
- 
++}
++
++/* VCkit (render.patch): a 32-bit word with at least one zero byte (a
++ * see-through pixel) */
++#define VCKIT_HASZERO(v) (((v) - 0x01010101u) & ~(v) & 0x80808080u)
++/* VCkit: the colour pass stores two pixels at once (the picture rows are
++ * 4-byte aligned: linear memory, 224 pixels a row) */
++typedef uint32 __attribute__((may_alias, aligned(4))) vckit_u32a;
++
++
  void wsScanline(uint16 *target, int depth)
-@@ -335,6 +350,10 @@ void wsScanline(uint16 *target, int depth)
+ {
     uint32		start_tile_n,map_a,startindex,adrbuf,b1,b2,j,t,l;
     uint8		b_bg[256];
     uint8		b_bg_pal[256];
@@ -49,185 +57,327 @@ index d1d5ee7..637dcbc 100644
  
     if(!wsVMode)
        /* Mono mode: BGColor selects one of the eight pool colors
-@@ -361,27 +380,29 @@ void wsScanline(uint16 *target, int depth)
+@@ -356,32 +383,35 @@ void wsScanline(uint16 *target, int depth)
+    {
+       for(t=0;t<29;t++)
+       {
+-         uint32 palette;
++         uint32 palette, w0, w1;
++         uint8 *dst = &b_bg[adrbuf];
+          b1=wsRAM[map_a+(startindex<<1)];
           b2=wsRAM[map_a+(startindex<<1)+1];
           palette=(b2>>1)&15;
           b2=(b2<<8)|b1;
 -         wsGetTile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
 +         row = wsGetTile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
++         /* VCkit (vckit-render2.patch): a tile row is 8 bytes, read as two
++          * words. A row with no transparent pixel is copied whole. */
++         memcpy(&w0, row, 4);
++         memcpy(&w1, row + 4, 4);
  
           if(wsVMode)
           {
-             if(wsVMode & 0x2)
+-            if(wsVMode & 0x2)
++            /* 4 bpp: colour 0 is see-through. 2 bpp: only in palettes 4-7 and 12-15 */
++            bool see0 = (wsVMode & 0x2) || (palette & 0x4);
++            if(see0 && !(w0 | w1)) goto next_bg_tile;
++            if(!see0 || !(VCKIT_HASZERO(w0) | VCKIT_HASZERO(w1)))
              {
-                int x;
-+               if(ROW_EMPTY(row)) goto next_bg_tile;
-                for(x = 0; x < 8; x++)
+-               int x;
+-               for(x = 0; x < 8; x++)
 -                  if(wsTileRow[x])
-+                  if(row[x])
-                   {
+-                  {
 -                     b_bg[adrbuf + x] = wsTileRow[x];
-+                     b_bg[adrbuf + x] = row[x];
-                      b_bg_pal[adrbuf + x] = palette;
-                   }
+-                     b_bg_pal[adrbuf + x] = palette;
+-                  }
++               memcpy(dst, row, 8);
++               memset(&b_bg_pal[adrbuf], palette, 8);
              }
              else
              {
                 int x;
-+               if((palette & 0x4) && ROW_EMPTY(row)) goto next_bg_tile;
                 for(x = 0; x < 8; x++)
 -                  if(wsTileRow[x] || !(palette & 0x4))
-+                  if(row[x] || !(palette & 0x4))
++                  if(row[x])
                    {
 -                     b_bg[adrbuf + x] = wsTileRow[x];
-+                     b_bg[adrbuf + x] = row[x];
++                     dst[x] = row[x];
                       b_bg_pal[adrbuf + x] = palette;
                    }
              }
-@@ -389,12 +410,18 @@ void wsScanline(uint16 *target, int depth)
+@@ -389,12 +419,24 @@ void wsScanline(uint16 *target, int depth)
           else
           {
              int x;
+-            for(x = 0; x < 8; x++)
+-               if(wsTileRow[x] || !(palette & 4))
+-               {
+-                  b_bg[adrbuf + x] = wsColors[wsMonoPal[palette][wsTileRow[x]]];
+-               }
 +            mono_lut[0] = wsColors[wsMonoPal[palette][0]];
 +            mono_lut[1] = wsColors[wsMonoPal[palette][1]];
 +            mono_lut[2] = wsColors[wsMonoPal[palette][2]];
 +            mono_lut[3] = wsColors[wsMonoPal[palette][3]];
-+            if((palette & 4) && ROW_EMPTY(row)) goto next_bg_tile;
-             for(x = 0; x < 8; x++)
--               if(wsTileRow[x] || !(palette & 4))
-+               if(row[x] || !(palette & 4))
-                {
--                  b_bg[adrbuf + x] = wsColors[wsMonoPal[palette][wsTileRow[x]]];
-+                  b_bg[adrbuf + x] = mono_lut[row[x]];
-                }
++            if(!(palette & 4) || !(VCKIT_HASZERO(w0) | VCKIT_HASZERO(w1)))
++            {
++               for(x = 0; x < 8; x++)
++                  dst[x] = mono_lut[row[x]];
++            }
++            else
++            {
++               if(!(w0 | w1)) goto next_bg_tile;
++               for(x = 0; x < 8; x++)
++                  if(row[x])
++                     dst[x] = mono_lut[row[x]];
++            }
           }
 +next_bg_tile:
           adrbuf += 8;
           startindex=(startindex + 1)&31;
        } /* end for(t = 0 ... */
-@@ -439,18 +466,19 @@ void wsScanline(uint16 *target, int depth)
+@@ -434,49 +476,62 @@ void wsScanline(uint16 *target, int depth)
+ 
+       for(t=0; t<29; t++)
+       {
+-         uint32 palette;
++         uint32 palette, w0, w1;
++         uint8 *dst = &b_bg[adrbuf];
++         const bool *win = &in_window[adrbuf];
+          b1=wsRAM[map_a+(startindex<<1)];
           b2=wsRAM[map_a+(startindex<<1)+1];
           palette=(b2>>1)&15;
           b2=(b2<<8)|b1;
 -         wsGetTile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
 +         row = wsGetTile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
++         memcpy(&w0, row, 4);
++         memcpy(&w1, row + 4, 4);
  
           if(wsVMode)
           {
-             if(wsVMode & 0x2)
+-            if(wsVMode & 0x2)
++            bool see0 = (wsVMode & 0x2) || (palette & 0x4);
++            if(see0 && !(w0 | w1)) goto next_fg_tile;
++            if(!windowtype && (!see0 || !(VCKIT_HASZERO(w0) | VCKIT_HASZERO(w1))))
              {
-                int x;
-+               if(ROW_EMPTY(row)) goto next_fg_tile;
-                for(x = 0; x < 8; x++)
-                {
+-               int x;
+-               for(x = 0; x < 8; x++)
+-               {
 -                  if(wsTileRow[x] && in_window[adrbuf + x])
-+                  if(row[x] && in_window[adrbuf + x])
-                   {
+-                  {
 -                     b_bg[adrbuf + x] = wsTileRow[x] | 0x10;
-+                     b_bg[adrbuf + x] = row[x] | 0x10;
-                      b_bg_pal[adrbuf + x] = palette;
-                   }
-                }
-@@ -458,11 +486,12 @@ void wsScanline(uint16 *target, int depth)
+-                     b_bg_pal[adrbuf + x] = palette;
+-                  }
+-               }
++               /* the whole row, marked as foreground (0x10) */
++               w0 |= 0x10101010u;
++               w1 |= 0x10101010u;
++               memcpy(dst, &w0, 4);
++               memcpy(dst + 4, &w1, 4);
++               memset(&b_bg_pal[adrbuf], palette, 8);
+             }
              else
              {
                 int x;
-+               if((palette & 0x4) && ROW_EMPTY(row)) goto next_fg_tile;
                 for(x = 0; x < 8; x++)
-                {
+-               {
 -                  if((wsTileRow[x] || !(palette & 0x4)) && in_window[adrbuf + x])
-+                  if((row[x] || !(palette & 0x4)) && in_window[adrbuf + x])
++                  if((row[x] || !see0) && win[x])
                    {
 -                     b_bg[adrbuf + x] = wsTileRow[x] | 0x10;
-+                     b_bg[adrbuf + x] = row[x] | 0x10;
++                     dst[x] = row[x] | 0x10;
                       b_bg_pal[adrbuf + x] = palette;
                    }
-                }
-@@ -471,12 +500,18 @@ void wsScanline(uint16 *target, int depth)
+-               }
+             }
+          }
           else
           {
              int x;
+-            for(x = 0; x < 8; x++)
+-               if((wsTileRow[x] || !(palette & 4)) && in_window[adrbuf + x])
+-               {
+-                  b_bg[adrbuf + x] = wsColors[wsMonoPal[palette][wsTileRow[x]]] | 0x10;
+-               }
 +            mono_lut[0] = wsColors[wsMonoPal[palette][0]] | 0x10;
 +            mono_lut[1] = wsColors[wsMonoPal[palette][1]] | 0x10;
 +            mono_lut[2] = wsColors[wsMonoPal[palette][2]] | 0x10;
 +            mono_lut[3] = wsColors[wsMonoPal[palette][3]] | 0x10;
-+            if((palette & 4) && ROW_EMPTY(row)) goto next_fg_tile;
-             for(x = 0; x < 8; x++)
--               if((wsTileRow[x] || !(palette & 4)) && in_window[adrbuf + x])
-+               if((row[x] || !(palette & 4)) && in_window[adrbuf + x])
-                {
--                  b_bg[adrbuf + x] = wsColors[wsMonoPal[palette][wsTileRow[x]]] | 0x10;
-+                  b_bg[adrbuf + x] = mono_lut[row[x]];
-                }
++            if((palette & 4) && !(w0 | w1)) goto next_fg_tile;
++            if(!windowtype && (!(palette & 4) || !(VCKIT_HASZERO(w0) | VCKIT_HASZERO(w1))))
++            {
++               for(x = 0; x < 8; x++)
++                  dst[x] = mono_lut[row[x]];
++            }
++            else
++            {
++               for(x = 0; x < 8; x++)
++                  if((row[x] || !(palette & 4)) && win[x])
++                     dst[x] = mono_lut[row[x]];
++            }
           }
 +next_fg_tile:
           adrbuf += 8;
           startindex=(startindex + 1)&31;
        } /* end for(t = 0 ... */
-@@ -519,7 +554,7 @@ void wsScanline(uint16 *target, int depth)
-             uint32 palette = ((as >> 1) & 0x7);
+@@ -487,25 +542,19 @@ void wsScanline(uint16 *target, int depth)
+    {
+       int xs,ts,as,ys,ysx,h;
+       bool in_window[256 + 8*2];
++      const bool sprwin = (DispControl & 0x08) != 0;
  
+-      if(DispControl & 0x08)
++      if(sprwin)
+       {
+          memset(in_window, 0, sizeof(in_window));
+          if((wsLine >= SPRy0) && (wsLine <= SPRy1))
+             for(j = SPRx0; j <= SPRx1 && j < 256; j++)
+                in_window[7 + j] = 1;
+       }
+-      else
+-         memset(in_window, 1, sizeof(in_window));
+ 
+       for(h = SpriteCountCache[FrameWhichActive] - 1; h >= 0; h--)
+       {
+-         ts = SpriteTable[FrameWhichActive][h][0];
+-         as = SpriteTable[FrameWhichActive][h][1];
+          ysx = SpriteTable[FrameWhichActive][h][2];
+-         xs = SpriteTable[FrameWhichActive][h][3];
+-
+-         if(xs >= 249) xs -= 256;
+ 
+          if(ysx > 150) 
+             ys = (int8)ysx;
+@@ -514,90 +563,54 @@ void wsScanline(uint16 *target, int depth)
+ 
+          ys = wsLine - ys;
+ 
+-         if(ys >= 0 && ys < 8 && xs < 224)
++         if((unsigned)ys < 8)
+          {
+-            uint32 palette = ((as >> 1) & 0x7);
+-
++            uint32 palette, w0, w1;
++            bool see0, front;
++            uint8 *dst;
++            int x, want_in;
++
++            xs = SpriteTable[FrameWhichActive][h][3];
++            if(xs >= 249) xs -= 256;
++            if(xs >= 224)
++               continue;
++
++            ts = SpriteTable[FrameWhichActive][h][0];
++            as = SpriteTable[FrameWhichActive][h][1];
++            palette = ((as >> 1) & 0x7);
              ts |= (as&1) << 8;
 -            wsGetTile(ts, ys, as & 0x80, as & 0x40, 0);
 +            row = wsGetTile(ts, ys, as & 0x80, as & 0x40, 0);
++            memcpy(&w0, row, 4);
++            memcpy(&w1, row + 4, 4);
++
++            /* VCkit: the same tests as upstream, worked out once per sprite.
++             * Drawn where: the pixel isn't see-through, the sprite is in
++             * front (0x20) or the spot isn't foreground, and (with the sprite
++             * window on) the spot is inside the window if the sprite wants
++             * inside (0x10 clear) or outside if it wants outside. */
++            see0    = (wsVMode & 0x2) || (palette & 0x4);
++            if(see0 && !(w0 | w1))
++               continue;
++            front   = (as & 0x20) != 0;
++            want_in = !(as & 0x10);
++            dst     = &b_bg[xs + 7];
  
              if(wsVMode)
              {
-@@ -527,7 +562,7 @@ void wsScanline(uint16 *target, int depth)
-                {
-                   int x;
-                   for(x = 0; x < 8; x++)
+-               if(wsVMode & 0x2)
+-               {
+-                  int x;
+-                  for(x = 0; x < 8; x++)
 -                     if(wsTileRow[x])
-+                     if(row[x])
-                      {
-                         if((as & 0x20) || !(b_bg[xs + x + 7] & 0x10))
-                         {
-@@ -542,7 +577,7 @@ void wsScanline(uint16 *target, int depth)
- 
-                            if(drawthis)
-                            {
+-                     {
+-                        if((as & 0x20) || !(b_bg[xs + x + 7] & 0x10))
+-                        {
+-                           bool drawthis = 0;
+-
+-                           if(!(DispControl & 0x08)) 
+-                              drawthis = true;
+-                           else if((as & 0x10) && !in_window[7 + xs + x])
+-                              drawthis = true;
+-                           else if(!(as & 0x10) && in_window[7 + xs + x])
+-                              drawthis = true;
+-
+-                           if(drawthis)
+-                           {
 -                              b_bg[xs + x + 7] = wsTileRow[x] | (b_bg[xs + x + 7] & 0x10);
-+                              b_bg[xs + x + 7] = row[x] | (b_bg[xs + x + 7] & 0x10);
-                               b_bg_pal[xs + x + 7] = 8 + palette;
-                            }
-                         }
-@@ -552,7 +587,7 @@ void wsScanline(uint16 *target, int depth)
-                {
-                   int x;
-                   for(x = 0; x < 8; x++)
+-                              b_bg_pal[xs + x + 7] = 8 + palette;
+-                           }
+-                        }
+-                     }
+-               }
+-               else
+-               {
+-                  int x;
+-                  for(x = 0; x < 8; x++)
 -                     if(wsTileRow[x] || !(palette & 0x4))
-+                     if(row[x] || !(palette & 0x4))
-                      {
-                         if((as & 0x20) || !(b_bg[xs + x + 7] & 0x10))
-                         {
-@@ -567,7 +602,7 @@ void wsScanline(uint16 *target, int depth)
- 
-                            if(drawthis)
-                            {
+-                     {
+-                        if((as & 0x20) || !(b_bg[xs + x + 7] & 0x10))
+-                        {
+-                           bool drawthis = 0;
+-
+-                           if(!(DispControl & 0x08))
+-                              drawthis = true;
+-                           else if((as & 0x10) && !in_window[7 + xs + x])
+-                              drawthis = true;
+-                           else if(!(as & 0x10) && in_window[7 + xs + x])
+-                              drawthis = true;
+-
+-                           if(drawthis)
+-                           {
 -                              b_bg[xs + x + 7] = wsTileRow[x] | (b_bg[xs + x + 7] & 0x10);
-+                              b_bg[xs + x + 7] = row[x] | (b_bg[xs + x + 7] & 0x10);
-                               b_bg_pal[xs + x + 7] = 8 + palette;
-                            }
-                         }
-@@ -580,7 +615,7 @@ void wsScanline(uint16 *target, int depth)
+-                              b_bg_pal[xs + x + 7] = 8 + palette;
+-                           }
+-                        }
+-                     }
+-
+-               }
+-
++               for(x = 0; x < 8; x++)
++                  if((row[x] || !see0) && (front || !(dst[x] & 0x10)) &&
++                        (!sprwin || in_window[7 + xs + x] == want_in))
++                  {
++                     dst[x] = row[x] | (dst[x] & 0x10);
++                     b_bg_pal[xs + x + 7] = 8 + palette;
++                  }
+             }
+             else
              {
-                int x;
+-               int x;
                 for(x = 0; x < 8; x++)
 -                  if(wsTileRow[x] || !(palette & 4))
-+                  if(row[x] || !(palette & 4))
-                   {
-                      if((as & 0x20) || !(b_bg[xs + x + 7] & 0x10))
-                      {
-@@ -594,7 +629,7 @@ void wsScanline(uint16 *target, int depth)
-                            drawthis = true;
- 
-                         if(drawthis)
+-                  {
+-                     if((as & 0x20) || !(b_bg[xs + x + 7] & 0x10))
+-                     {
+-                        bool drawthis = false;
+-
+-                        if(!(DispControl & 0x08))
+-                           drawthis = true;
+-                        else if((as & 0x10) && !in_window[7 + xs + x])
+-                           drawthis = true;
+-                        else if(!(as & 0x10) && in_window[7 + xs + x])
+-                           drawthis = true;
+-
+-                        if(drawthis)
 -                           b_bg[xs + x + 7] = wsColors[wsMonoPal[8 + palette][wsTileRow[x]]] | (b_bg[xs + x + 7] & 0x10);
-+                           b_bg[xs + x + 7] = wsColors[wsMonoPal[8 + palette][row[x]]] | (b_bg[xs + x + 7] & 0x10);
-                      }
-                   }
- 
-@@ -606,17 +641,24 @@ void wsScanline(uint16 *target, int depth)
+-                     }
+-                  }
+-
++                  if((row[x] || !see0) && (front || !(dst[x] & 0x10)) &&
++                        (!sprwin || in_window[7 + xs + x] == want_in))
++                     dst[x] = wsColors[wsMonoPal[8 + palette][row[x]]] | (dst[x] & 0x10);
+             }
+          }
+       }
+@@ -606,17 +619,26 @@ void wsScanline(uint16 *target, int depth)
  
     if(wsVMode)
     {
@@ -242,9 +392,12 @@ index d1d5ee7..637dcbc 100644
        {
           case 15:
           case 16: {
-             for(l=0;l<224;l++)
+-            for(l=0;l<224;l++)
 -               target[l] = ColorMap[wsCols[b_bg_pal[l+7]][b_bg[(l+7)]&0xf]];
-+               target[l] = vckit_col_rgb[(b_bg_pal[l+7] << 4) | (b_bg[l+7] & 0xf)];
++            vckit_u32a *t32 = (vckit_u32a *)target;
++            for(l=0;l<224;l+=2)
++               t32[l >> 1] = vckit_col_rgb[(b_bg_pal[l+7] << 4) | (b_bg[l+7] & 0xf)] |
++                  (vckit_col_rgb[(b_bg_pal[l+8] << 4) | (b_bg[l+8] & 0xf)] << 16);
           } break;
  
           case 24: {
@@ -254,7 +407,19 @@ index d1d5ee7..637dcbc 100644
           } break;
        }
     }
-@@ -684,6 +726,7 @@ void WSwan_GfxReset(void)
+@@ -626,8 +648,9 @@ void wsScanline(uint16 *target, int depth)
+       {
+          case 15:
+          case 16: {
+-            for(l=0;l<224;l++)
+-               target[l] = ColorMapG[(b_bg[l+7])&15];
++            vckit_u32a *t32 = (vckit_u32a *)target;
++            for(l=0;l<224;l+=2)
++               t32[l >> 1] = ColorMapG[b_bg[l+7] & 15] | (ColorMapG[b_bg[l+8] & 15] << 16);
+          } break;
+ 
+          case 24: {
+@@ -684,6 +707,7 @@ void WSwan_GfxReset(void)
     for(u0=0;u0<16;u0++)
        for(u1=0;u1<16;u1++)
           wsCols[u0][u1]=0;
@@ -276,21 +441,22 @@ index 418853a..be08b47 100644
  void WSWan_TCacheInvalidByAddr(uint32);
  
 diff --git a/mednafen/wswan/tcache.c b/mednafen/wswan/tcache.c
-index 04989eb..f76a0b6 100644
+index 04989eb..5623729 100644
 --- a/mednafen/wswan/tcache.c
 +++ b/mednafen/wswan/tcache.c
-@@ -95,7 +95,9 @@ void wsMakeTiles(void)
+@@ -95,7 +95,10 @@ void wsMakeTiles(void)
        }
  }
  
 -void wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
 +/* VCkit (vckit-render.patch): returns the cached row instead of copying
 + * it into wsTileRow */
++
 +const uint8 *wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
  {
     uint32		t_adr,t_index,i;
     uint8		byte0,byte1,byte2,byte3;
-@@ -196,9 +198,9 @@ void wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
+@@ -196,9 +199,9 @@ void wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
        if(flipv)
           line=7-line;
        if(fliph)
@@ -302,7 +468,7 @@ index 04989eb..f76a0b6 100644
     }
     else
     {
-@@ -295,8 +297,8 @@ void wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
+@@ -295,8 +298,8 @@ void wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
        if(flipv)
           line=7-line;
        if(fliph)

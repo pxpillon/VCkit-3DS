@@ -103,6 +103,13 @@ extern unsigned vckit_cnt_lines_bg, vckit_cnt_lines_fg, vckit_cnt_lines_spr, vck
 extern int vckit_lay_on;
 extern unsigned long long vckit_lay_ticks[4];
 static int lay_frames, drawn_count;
+/* 0.1.4: the CPU side, timed in one hidden frame of 8 (no drawing there) */
+extern int vckit_cpu_on;
+extern unsigned long long vckit_cpu_ticks[2];
+extern unsigned vckit_cnt_snd_updates, vckit_cnt_snd_steps;
+extern unsigned vckit_cnt_mem_writes, vckit_cnt_mem_reads_slow, vckit_cnt_port_writes, vckit_cnt_port_reads;
+static int cpu_frames, hidden_count;
+static u64 cpu_frame_ticks;
 
 /* The ARM11's own hardware counters (CP15 performance monitor), read through
  * the kernel (svcControlPerformanceCounter; the CIA's exheader allows SVC
@@ -195,12 +202,29 @@ static void measure_second(int frames)
    }
    if (frames)
    {
-      dlog("emulated, per WonderSwan frame: %u V30 instructions, %u of %u CPU cycles halted (waiting), %.1f tile rows decoded; per drawn frame: lines with background %.0f, foreground %.0f, sprites %.0f, sprites looked at %.0f",
+      dlog("emulated, per WonderSwan frame: %u V30 instructions, %u of %u CPU cycles halted (waiting), %.1f tile rows decoded; per drawn frame: lines with background %.0f, foreground %.0f, sprites %.0f, sprite rows drawn %.0f",
             vckit_cnt_insn / frames, vckit_cnt_halt_cycles / frames, vckit_cnt_exec_cycles / frames,
             (double)vckit_cnt_tile_decode / frames,
             shown ? (double)vckit_cnt_lines_bg / shown : 0, shown ? (double)vckit_cnt_lines_fg / shown : 0,
             shown ? (double)vckit_cnt_lines_spr / shown : 0, shown ? (double)vckit_cnt_spr_visits / shown : 0);
+      dlog("emulated, per WonderSwan frame: memory writes %u, slow memory reads %u, port writes %u, port reads %u, sound updates %u, sound steps %u",
+            vckit_cnt_mem_writes / frames, vckit_cnt_mem_reads_slow / frames, vckit_cnt_port_writes / frames,
+            vckit_cnt_port_reads / frames, vckit_cnt_snd_updates / frames, vckit_cnt_snd_steps / frames);
    }
+   if (cpu_frames)
+   {
+      double all = cpu_frame_ticks / TICKS_PER_MS / cpu_frames;
+      double cpu = vckit_cpu_ticks[0] / TICKS_PER_MS / cpu_frames;
+      double snd = vckit_cpu_ticks[1] / TICKS_PER_MS / cpu_frames;
+      dlog("CPU side, per hidden frame (%d sampled): %.2f ms; inside the V30 CPU %.2f ms, sound updates %.2f ms (mostly inside the CPU part), the rest %.2f ms",
+            cpu_frames, all, cpu, snd, all - cpu);
+   }
+   vckit_cnt_mem_writes = vckit_cnt_mem_reads_slow = vckit_cnt_port_writes = vckit_cnt_port_reads = 0;
+   vckit_cnt_snd_updates = vckit_cnt_snd_steps = 0;
+   vckit_cpu_ticks[0] = vckit_cpu_ticks[1] = 0;
+   cpu_frames = 0;
+   cpu_frame_ticks = 0;
+   hidden_count = 0;
    if (lay_frames)
       dlog("drawing, per drawn frame (%d sampled): background %.2f ms, foreground %.2f, sprites %.2f, colour pass %.2f",
             lay_frames, vckit_lay_ticks[0] / TICKS_PER_MS / lay_frames, vckit_lay_ticks[1] / TICKS_PER_MS / lay_frames,
@@ -1517,6 +1541,11 @@ static void run_frames(void)
          drawn_count++;
          vckit_lay_on = (drawn_count & 7) == 1; /* time the layers in one drawn frame of 8 */
       }
+      else
+      {
+         hidden_count++;
+         vckit_cpu_on = (hidden_count & 7) == 1; /* time the CPU side in one hidden frame of 8 */
+      }
       if (perf_ok)
          perf_read(pv0);
       t0 = svcGetSystemTick();
@@ -1534,6 +1563,12 @@ static void run_frames(void)
       {
          lay_frames++;
          vckit_lay_on = 0;
+      }
+      if (vckit_cpu_on)
+      {
+         cpu_frames++;
+         cpu_frame_ticks += dt;
+         vckit_cpu_on = 0;
       }
       emu_ticks_sec += dt;
       if (hidden)

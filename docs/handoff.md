@@ -37,7 +37,7 @@ back to Private (Settings > Danger Zone > Change visibility) when she's done. Cl
 - Test 1.0.9 on her o3ds: ~59 FPS, sound "seamless for the most part", mild stutter. Key finding: master's
   new threaded audio pipeline must stay ON for speed, but `audio_sink_rate_estimation` OFF or music goes
   off-beat. History of each build is in how-it-works.md section 6.
-- Open: closing is very slow (save-on-exit/history turned off in 1.0.5+; she never reported if it helped).
+- Closing got faster after 1.0.5 (Roxy confirmed 2026-12-18).
   Tapping the bottom screen crashed once (RetroArch's 3DS bottom-screen touch menu). Startup slow.
 - Colour correction: leave at Gambatte default (her call, it's taste).
 

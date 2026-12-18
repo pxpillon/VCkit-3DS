@@ -20,7 +20,7 @@
 #include <time.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.4"
+#define RUNNER_VERSION "0.1.5"
 
 /* Room for the core and, later, the menu's drawing code */
 u32 __stacksize__ = 256 * 1024;
@@ -82,7 +82,6 @@ static u32 pad_mask;
 static bool quit_requested;
 static int  fps_frames;
 static bool show_fps = true;   /* test builds: always on */
-static int  scaling_fit = 1;
 
 /* ---------- Core options ---------- */
 /* What the core is told when it asks for a setting. NULL: its own default. */
@@ -783,10 +782,104 @@ static void text_once(C2D_Text *t, const char *s)
    C2D_TextOptimize(t);
 }
 
+/* ---------- Picture filter (0.1.5) ---------- */
+/* The Game Boy's 144 rows fill the 240-row screen at 1.67x. With sharp pixels
+ * (nearest neighbour) that can't be even: some rows come out 2 pixels tall,
+ * some 1, and when the picture scrolls the pixels seem to wiggle (Roxy saw
+ * this in 0.1.4). The usual cure is sharp bilinear: scale the picture up by a
+ * whole number first with sharp pixels, then shrink it to fit with bilinear,
+ * so only the edges between pixels blend. mGBA's 3DS port does exactly this
+ * and uses 3x by default ("Bilinear (ultrasharp)"; 2x is "pixelated"), with a
+ * render-to-texture target in VRAM, as TheXTech's 3DS port does too.
+ * L or R while playing cycles the modes, to compare; kept per game. */
+enum { FILTER_SHARP3, FILTER_SHARP2, FILTER_NEAREST, FILTER_BILINEAR, FILTER_INTEGER, FILTER_COUNT };
+static const char *filter_names[FILTER_COUNT] = {
+   "Sharp bilinear 3x", "Sharp bilinear 2x", "Nearest (sharp pixels)",
+   "Bilinear (smooth)", "Integer 1x (small, perfect pixels)" };
+static int filter_mode = FILTER_SHARP3;
+static C3D_Tex pre_tex;               /* the whole-number scaled picture */
+static C3D_RenderTarget *pre_target;
+static C2D_Text txt_filter[FILTER_COUNT];
+static u64 filter_shown_at;           /* the mode's name shows for 2 seconds */
+
+static int filter_prescale(void)
+{
+   if (!pre_target)
+      return 0;
+   return filter_mode == FILTER_SHARP3 ? 3 : filter_mode == FILTER_SHARP2 ? 2 : 0;
+}
+
+static void filter_apply(void)
+{
+   GPU_TEXTURE_FILTER_PARAM f = filter_mode == FILTER_BILINEAR ? GPU_LINEAR : GPU_NEAREST;
+   C3D_TexSetFilter(&game_tex, f, f);
+}
+
+static void filter_init(void)
+{
+   /* 3 x 160x144 = 480x432: fits 512x512. RGBA8 and a 16-bit depth buffer,
+    * as in TheXTech's working render-to-texture setup. */
+   if (C3D_TexInitVRAM(&pre_tex, 512, 512, GPU_RGBA8))
+   {
+      C3D_TexSetFilter(&pre_tex, GPU_LINEAR, GPU_LINEAR);
+      C3D_TexSetWrap(&pre_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+      pre_target = C3D_RenderTargetCreateFromTex(&pre_tex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH16);
+   }
+   C3D_TexSetWrap(&game_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+   filter_apply();
+}
+
+static void filter_save(void)
+{
+   char p[300];
+   FILE *f;
+   snprintf(p, sizeof(p), "%s/filter.txt", game_dir);
+   if ((f = fopen(p, "w")))
+   {
+      fprintf(f, "%d\n", filter_mode);
+      fclose(f);
+   }
+}
+
+static void filter_load(void)
+{
+   char p[300];
+   FILE *f;
+   int m;
+   snprintf(p, sizeof(p), "%s/filter.txt", game_dir);
+   if ((f = fopen(p, "r")))
+   {
+      if (fscanf(f, "%d", &m) == 1 && m >= 0 && m < FILTER_COUNT)
+         filter_mode = m;
+      fclose(f);
+   }
+}
+
+static void filter_step(int dir)
+{
+   filter_mode = (filter_mode + dir + FILTER_COUNT) % FILTER_COUNT;
+   filter_apply();
+   filter_save();
+   filter_shown_at = osGetTime();
+}
+
+/* Once a frame, before the screens: the game, scaled up by a whole number
+ * with sharp pixels, into pre_tex (sharp bilinear modes only) */
+static void prescale_draw(void)
+{
+   int k = filter_prescale();
+   C2D_Image img = { &game_tex, &game_sub };
+   if (!k)
+      return;
+   C2D_TargetClear(pre_target, C2D_Color32(0, 0, 0, 255));
+   C2D_SceneBegin(pre_target);
+   C2D_DrawImageAt(img, 0.0f, 0.0f, 0.5f, NULL, (float)k, (float)k);
+}
+
 static void game_size(float *w, float *h)
 {
    float s = (float)SCR_H / game_h;
-   if (!scaling_fit)
+   if (filter_mode == FILTER_INTEGER)
       s = (float)(int)s < 1.0f ? 1.0f : (float)(int)s;
    *w = game_w * s;
    *h = game_h * s;
@@ -796,12 +889,28 @@ static void game_size(float *w, float *h)
 static void draw_game(int screen_w, float offset)
 {
    C2D_Image img = { &game_tex, &game_sub };
-   float w, h;
+   Tex3DS_SubTexture pre_sub;
+   float w, h, src_w = game_w, src_h = game_h;
+   int k = filter_prescale();
    game_size(&w, &h);
    if (offset <= -SCR_H || offset >= SCR_H)
       return;
+   if (k)
+   {
+      /* Same layout as game_sub (TheXTech uses it for its render targets) */
+      pre_sub.width  = game_w * k;
+      pre_sub.height = game_h * k;
+      pre_sub.left   = 0.0f;
+      pre_sub.top    = 1.0f;
+      pre_sub.right  = game_w * k / 512.0f;
+      pre_sub.bottom = 1.0f - game_h * k / 512.0f;
+      img.tex    = &pre_tex;
+      img.subtex = &pre_sub;
+      src_w *= k;
+      src_h *= k;
+   }
    C2D_DrawImageAt(img, (screen_w - w) / 2.0f, (SCR_H - h) / 2.0f + offset, 0.5f,
-         NULL, w / game_w, h / game_h);
+         NULL, w / src_w, h / src_h);
 }
 
 static void draw_centered(const C2D_Text *t, float x, float y, float size, u32 color)
@@ -856,6 +965,7 @@ static void draw_frame(bool paused)
       frame_events |= EV_LATE;
    }
    C3D_FrameBegin(0);
+   prescale_draw();
 
    /* Top screen: the game slides down off it as slide goes 0 -> 1 */
    C2D_TargetClear(top_target, C2D_Color32(0, 0, 0, 255));
@@ -873,6 +983,11 @@ static void draw_frame(bool paused)
    {
       C2D_DrawRectSolid(0, 0, 0.55f, TOP_W, 30, C2D_Color32(0, 0, 0, 170));
       C2D_DrawText(&txt_diag, C2D_WithColor, 4, 1, 0.6f, 0.45f, 0.45f, white);
+   }
+   if (filter_shown_at && osGetTime() - filter_shown_at < 2000)
+   {
+      C2D_DrawRectSolid(0, SCR_H - 26, 0.55f, TOP_W, 26, C2D_Color32(0, 0, 0, 190));
+      draw_centered(&txt_filter[filter_mode], TOP_W / 2.0f, SCR_H - 22, 0.5f, white);
    }
 
    /* Bottom screen: the game slides in from above */
@@ -989,9 +1104,19 @@ int main(void)
    text_once(&txt_paused2,   "Tap to carry on");
    text_once(&txt_paused3,   "START + SELECT: save and quit");
    text_once(&txt_paused4,   "Debug log: sdmc:/3ds/vckit/debug.txt");
+   {
+      int i;
+      char line[80];
+      for (i = 0; i < FILTER_COUNT; i++)
+      {
+         snprintf(line, sizeof(line), "Filter: %s   (L / R to change)", filter_names[i]);
+         text_once(&txt_filter[i], line);
+      }
+   }
 
    C3D_TexInit(&game_tex, 256, 256, GPU_RGB565);
    C3D_TexSetFilter(&game_tex, GPU_NEAREST, GPU_NEAREST);
+   filter_init();
    game_linear = (u16*)linearAlloc(256 * 256 * 2);
    memset(game_linear, 0, 256 * 256 * 2);
    game_sub.width = 160; game_sub.height = 144;
@@ -1080,6 +1205,11 @@ int main(void)
    audio_init();
    dlog("sound: %s, played at %.1f Hz (screen %.4f Hz / game %.4f fps)",
          audio_ok ? "on" : "OFF", audio_base_rate, SCREEN_HZ, core_fps);
+   filter_load();
+   filter_apply();
+   filter_shown_at = osGetTime(); /* say which filter is on, at the start */
+   dlog("filter: %s%s", filter_names[filter_mode],
+         pre_target ? "" : " (no VRAM for the sharp bilinear picture: those modes fall back to nearest)");
    dlog("game on the %s screen; running", game_on_bottom ? "bottom" : "top");
    log_flush();
    diag_t0 = osGetTime();
@@ -1111,6 +1241,12 @@ int main(void)
          frame_events |= EV_TOUCH;
       if (slide > 0.0f && slide < 1.0f)
          frame_events |= EV_SLIDE;
+      /* The Game Boy has no L or R: free to cycle the picture filter */
+      if (!paused && (hidKeysDown() & (KEY_L | KEY_R)))
+      {
+         filter_step(hidKeysDown() & KEY_R ? 1 : -1);
+         dlog("filter: %s", filter_names[filter_mode]);
+      }
       if (paused && (held & KEY_START) && (held & KEY_SELECT))
       {
          quit_requested = true;
@@ -1183,6 +1319,10 @@ out:
    free(io_save_copy);
    C2D_TextBufDelete(text_buf);
    C2D_TextBufDelete(static_buf);
+   if (pre_target)
+      C3D_RenderTargetDelete(pre_target);
+   if (pre_tex.data)
+      C3D_TexDelete(&pre_tex);
    C2D_Fini();
    C3D_Fini();
    romfsExit();

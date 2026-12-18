@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.4)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.5)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -435,6 +435,16 @@ inside stays MIT.
   filter (bilinear off by default), scaled to fit the screen height or by whole steps.
   The transfer must not flip the rows (`GX_TRANSFER_FLIP_VERT(0)`): with the flip the picture was
   upside down on hardware (0.1.0).
+- **Picture filter (0.1.5):** 144 Game Boy rows fill 240 screen rows at 1.67x; with sharp pixels
+  (nearest) some rows are 2 pixels tall and some 1, so scrolling makes pixels wiggle (Roxy saw it in
+  0.1.4). Default now **sharp bilinear 3x**: each frame the game is drawn 3x with nearest into a 512x512
+  VRAM texture (`pre_tex`, a render target), and that is drawn to the screen with bilinear, so only the
+  edges between pixels blend. This is mGBA's 3DS default ("Bilinear (ultrasharp)"; its 2x is
+  "pixelated"; it leaves out nearest because "it always looks bad"); the render-to-texture setup
+  (`C3D_TexInitVRAM`, `C3D_RenderTargetCreateFromTex` with a 16-bit depth buffer, the same subtexture
+  layout as the game texture) follows TheXTech's 3DS port. Test modes, cycled with **L / R** while
+  playing (the Game Boy has no L/R): sharp bilinear 3x, 2x, nearest, bilinear, integer 1x. The name shows
+  for 2 seconds; the choice is kept in `sdmc:/3ds/vckit/<TitleID>/filter.txt`.
 - **Timing:** one game frame per screen refresh, like the real VC: the 3DS screen is ~59.83 Hz and a
   Game Boy ~59.73 Hz, so the game runs 0.17% fast.
   **Late frames (0.1.4):** Roxy's first debug log (Sour Crystal, o3ds) showed the emulator takes ~12.7 ms

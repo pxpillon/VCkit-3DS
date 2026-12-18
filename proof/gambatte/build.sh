@@ -5,6 +5,8 @@
 set -euo pipefail
 # Usage: BANNERTOOL=... MAKEROM=... build.sh [path/to/game.gb|.gbc]
 ROM="${1:-}"
+VERSION="${VERSION:-1.0.10}"   # test build number shown in the 3DS system settings
+IFS=. read -r V_MAJ V_MIN V_MIC <<< "$VERSION"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$HERE/work}"
 OUT="$HERE/out"
@@ -42,5 +44,5 @@ printf '\nRomFs:\n  RootPath: %s\n' "$T/romfs" >> "$T/app.rsf"
 "$MAKEROM" -f cia -o "$OUT/vckit-gambatte-test.cia" -rsf "$T/app.rsf" -target t -exefslogo \
   -elf "$WORK/ra/retroarch_3ds.elf" -icon "$T/i.icn" -banner "$T/b.bnr" \
   -DAPP_TITLE="Gambatte Test" -DAPP_PRODUCT_CODE=CTR-P-VGBT -DAPP_UNIQUE_ID=0xF7C20 \
-  -DAPP_SYSTEM_MODE=64MB -DAPP_SYSTEM_MODE_EXT=124MB -DAPP_ENCRYPTED=false -major 1 -minor 0 -micro 0
+  -DAPP_SYSTEM_MODE=64MB -DAPP_SYSTEM_MODE_EXT=124MB -DAPP_ENCRYPTED=false -major "$V_MAJ" -minor "$V_MIN" -micro "$V_MIC"
 echo "Built: $OUT/vckit-gambatte-test.cia"

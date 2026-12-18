@@ -1,7 +1,7 @@
 # Handoff (2026-12-18)
 
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why).
-Branch: `claude/admiring-mayer-hhxkhd`. App 0.7.3+14, VCkit Link 0.2.2.
+Branch: `claude/vigilant-dijkstra-keo4j9` (earlier: `claude/admiring-mayer-hhxkhd`). App 0.7.3+14, VCkit Link 0.2.2.
 
 ## Who and how
 
@@ -39,6 +39,9 @@ back to Private (Settings > Danger Zone > Change visibility) when she's done. Cl
   off-beat. History of each build is in how-it-works.md section 6.
 - Closing got faster after 1.0.5 (Roxy confirmed 2026-12-18).
   Tapping the bottom screen crashed once (RetroArch's 3DS bottom-screen touch menu). Startup slow.
+- **Test 1.0.10 (built 2026-12-18, not yet tested on her 3DS or in Azahar):** game on either screen (tap
+  the bottom screen to swap), RetroArch's touch menu off (the tap crash), RetroArch menu on
+  L+R+Start+Select. See how-it-works.md section 6. Next after her test: the VCkit menu.
 - Colour correction: leave at Gambatte default (her call, it's taste).
 
 ### What she wants next: one VCkit menu for every emulator

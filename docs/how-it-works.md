@@ -359,6 +359,21 @@ Gambatte has no standalone 3DS app, so each game CIA is RetroArch with only the 
   switching a channel off drops it suddenly; Pan Docs says this pops on real hardware too. Gambatte's
   "cc" mode already has a filter for it. Still to find out: does the tablet's RetroArch pop too (then it's
   the game) or only the 3DS (driver or resampler)?
+- **Game on either screen (1.0.10, `gfx/drivers/ctr_gfx.c`).** RetroArch's 3DS port always draws the game
+  on the top screen; its `video_3ds_lcd_bottom` only turns the bottom screen's light on or off. In a game
+  CIA (`vckit_booting`) the patch:
+  - skips RetroArch's bottom-screen touch menu (`ctr_bottom_menu_control`, `ctr_render_bottom_screen`).
+    **Why:** tapping it crashed once on Roxy's o3ds, and VCkit will have its own menu. RetroArch's menu
+    still opens with L + R + Start + Select (`input_menu_toggle_gamepad_combo = "3"`), for tests.
+  - runs `vckit_bottom_control` instead: a tap on the bottom screen swaps the game between screens and
+    writes `top` or `bottom` to `sdmc:/retroarch/vckit-screen.txt`, read again on the next start.
+  - `vckit_draw_game_bottom` draws the game's picture into the bottom framebuffer, centred, as big as
+    fits with square pixels (a GB screen is 160x144: about 1.67x, 266x240). With RetroArch's
+    "Integer Scale" on it uses whole sizes only (1x for GB). The bottom screen is drawn and shown every
+    frame (`refresh_bottom_menu`), which RetroArch otherwise does only when its touch menu changes.
+  - `vckit_draw_hint` writes on the empty screen what a tap does, so the screen explains itself.
+  - `video_3ds_lcd_bottom = "true"` keeps the bottom screen lit, for the game or the hint.
+  - Later this choice moves into the VCkit menu (`docs/menu-settings.md`), per game.
 - Saves go to `sdmc:/retroarch/cores/savefiles/Gambatte/<rom name>.srm`, the same format as the tablet.
 - Tested in Azahar: boots straight in, full speed, the save survives a restart, `vckit.cfg` used.
 - Real o3ds, first test: slow and crackling, but that run used her existing RetroArch's settings/core.

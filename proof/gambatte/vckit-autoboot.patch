@@ -1,5 +1,5 @@
 diff --git a/frontend/drivers/platform_ctr.c b/frontend/drivers/platform_ctr.c
-index 2dbdfb97..c00b63f3 100644
+index 2dbdfb9..c00b63f 100644
 --- a/frontend/drivers/platform_ctr.c
 +++ b/frontend/drivers/platform_ctr.c
 @@ -140,6 +140,16 @@ static void frontend_ctr_get_env(int* argc, char* argv[],
@@ -19,11 +19,160 @@ index 2dbdfb97..c00b63f3 100644
     fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS], g_defaults.dirs[DEFAULT_DIR_ASSETS],
                        "ctr", sizeof(g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS]));
  
+diff --git a/gfx/drivers/ctr_gfx.c b/gfx/drivers/ctr_gfx.c
+index bebddfd..d0af240 100644
+--- a/gfx/drivers/ctr_gfx.c
++++ b/gfx/drivers/ctr_gfx.c
+@@ -1485,6 +1485,112 @@ static void font_driver_render_msg_bottom(ctr_video_t *ctr,
+    ctr->draw_bottom = false;
+ }
+ 
++/* VCkit: a game CIA can show its game on either screen. A tap on the
++ * bottom screen moves it; the choice is kept in VCKIT_SCREEN_FILE.
++ * RetroArch's own bottom-screen touch menu is not used in a game CIA. */
++extern bool vckit_booting;
++#define VCKIT_SCREEN_FILE "sdmc:/retroarch/vckit-screen.txt"
++static int vckit_screen = -1; /* -1 not read yet, 0 top, 1 bottom */
++
++static bool vckit_game_on_bottom(void)
++{
++   if (vckit_screen < 0)
++   {
++      char c   = 0;
++      FILE *f  = fopen(VCKIT_SCREEN_FILE, "r");
++      vckit_screen = 0;
++      if (f)
++      {
++         if (fread(&c, 1, 1, f) == 1 && c == 'b')
++            vckit_screen = 1;
++         fclose(f);
++      }
++   }
++   return vckit_screen == 1;
++}
++
++/* Runs every frame in place of ctr_bottom_menu_control */
++static void vckit_bottom_control(ctr_video_t *ctr, uint32_t flags)
++{
++   input_driver_set_platform_menu_button(false);
++   /* Drawn and shown every frame: the game or the hint */
++   ctr->refresh_bottom_menu = true;
++   if ((flags & RUNLOOP_FLAG_CORE_RUNNING) && (hidKeysDown() & KEY_TOUCH))
++   {
++      FILE *f;
++      vckit_screen = vckit_game_on_bottom() ? 0 : 1;
++      if ((f = fopen(VCKIT_SCREEN_FILE, "w")))
++      {
++         fputs(vckit_screen ? "bottom\n" : "top\n", f);
++         fclose(f);
++      }
++   }
++}
++
++/* The game's picture on the bottom screen: as big as fits, square pixels,
++ * whole-number sizes only when "Integer Scale" is on */
++static void vckit_draw_game_bottom(ctr_video_t *ctr)
++{
++   static ctr_vertex_t *v = NULL;
++   ctr_scale_vector_t vec;
++   unsigned w = ctr->frame_coords->u1;
++   unsigned h = ctr->frame_coords->v1;
++   float s;
++   int dw, dh;
++
++   if (!w || !h)
++      return;
++   if (!v && !(v = (ctr_vertex_t*)linearAlloc(sizeof(*v))))
++      return;
++   s = (float)CTR_BOTTOM_FRAMEBUFFER_WIDTH / w;
++   if ((float)CTR_BOTTOM_FRAMEBUFFER_HEIGHT / h < s)
++      s = (float)CTR_BOTTOM_FRAMEBUFFER_HEIGHT / h;
++   if (config_get_ptr()->bools.video_scale_integer && s >= 1.0f)
++      s = (float)(int)s;
++   dw    = (int)(w * s);
++   dh    = (int)(h * s);
++   v->x0 = (CTR_BOTTOM_FRAMEBUFFER_WIDTH  - dw) / 2;
++   v->y0 = (CTR_BOTTOM_FRAMEBUFFER_HEIGHT - dh) / 2;
++   v->x1 = v->x0 + dw;
++   v->y1 = v->y0 + dh;
++   v->u0 = 0;
++   v->v0 = 0;
++   v->u1 = w;
++   v->v1 = h;
++   GSPGPU_FlushDataCache(v, sizeof(*v));
++
++   CTR_SET_SCALE_VECTOR(&vec, CTR_BOTTOM_FRAMEBUFFER_WIDTH,
++         CTR_BOTTOM_FRAMEBUFFER_HEIGHT, ctr->texture_width,
++         ctr->texture_height);
++   ctrGuSetVertexShaderFloatUniform(0, (float*)&vec, 1);
++   GPU_SetViewport(NULL, VIRT_TO_PHYS(ctr->drawbuffers.bottom),
++         0, 0, CTR_BOTTOM_FRAMEBUFFER_HEIGHT, CTR_BOTTOM_FRAMEBUFFER_WIDTH);
++   ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(v));
++   GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
++   /* What the rest of the frame (top-screen text) expects */
++   ctrGuSetVertexShaderFloatUniform(0, (float*)&ctr->scale_vector, 1);
++}
++
++/* The empty screen says what a tap does */
++static void vckit_draw_hint(ctr_video_t *ctr)
++{
++   struct font_params params = { 0, };
++   const char *msg;
++   params.text_align = TEXT_ALIGN_CENTER;
++   params.color      = COLOR_ABGR(255, 255, 255, 255);
++   params.scale      = 1.0f;
++   params.x          = 0.5f;
++   params.y          = 0.5f;
++   if (vckit_game_on_bottom())
++   {
++      msg = "Tap the bottom screen to play up here";
++      font_driver_render_msg(ctr, msg, strlen(msg), &params, NULL);
++   }
++   else
++      font_driver_render_msg_bottom(ctr,
++            "Tap here to play on this screen", &params);
++}
++
+ static void ctr_render_bottom_screen(void *data)
+ {
+    struct font_params params  = { 0, };
+@@ -2606,6 +2712,8 @@ static bool ctr_frame(void* data, const void* frame,
+       input_driver_set_platform_menu_button(false);
+       ctr->refresh_bottom_menu = true;
+    }
++   else if (vckit_booting)
++      vckit_bottom_control(ctr, flags);
+    else
+       ctr_bottom_menu_control(data, lcd_bottom, flags);
+ 
+@@ -2872,6 +2980,8 @@ static bool ctr_frame(void* data, const void* frame,
+ 
+    if (views)
+       ctr_views_draw(ctr, video_info);
++   else if (vckit_booting && vckit_game_on_bottom())
++      vckit_draw_game_bottom(ctr);
+    else
+    {
+       GPU_SetViewport(NULL,
+@@ -2919,7 +3029,12 @@ static bool ctr_frame(void* data, const void* frame,
+          ((1u << VIDEO_WINDOW_UI_LAYERS) - 1) & ~ctr->bottom_ui);
+ 
+ #ifndef CONSOLE_LOG
+-   if (     ctr_bottom_screen_enabled
++   if (vckit_booting)
++   {
++      if (flags & RUNLOOP_FLAG_CORE_RUNNING)
++         vckit_draw_hint(ctr);
++   }
++   else if (     ctr_bottom_screen_enabled
+          && !ctr->bottom_live
+          && (flags & RUNLOOP_FLAG_CORE_RUNNING))
+    {
 diff --git a/os/ctr/ctr_system.c b/os/ctr/ctr_system.c
-index 73056cce..85c74735 100644
+index 73056cc..af77551 100644
 --- a/os/ctr/ctr_system.c
 +++ b/os/ctr/ctr_system.c
-@@ -198,6 +198,94 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
+@@ -198,6 +198,99 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
  	return cmdbuf[1];
  }
  
@@ -82,6 +231,11 @@ index 73056cce..85c74735 100644
 +   fputs("core_options_path = \"sdmc:/retroarch/vckit-core.opt\"\n", f);
 +   /* A real VC shows no popups. */
 +   fputs("notification_show_autoconfig = \"false\"\n", f);
++   /* The bottom screen stays lit: it shows the game or a "tap here" hint
++    * (ctr_gfx.c). RetroArch's own touch menu is off in a game CIA, so its
++    * menu opens with L + R + Start + Select instead. */
++   fputs("video_3ds_lcd_bottom = \"true\"\n", f);
++   fputs("input_menu_toggle_gamepad_combo = \"3\"\n", f);
 +   /* Test builds: show the speed on screen. */
 +   fputs("fps_show = \"true\"\n", f);
 +   fclose(f);
@@ -118,7 +272,7 @@ index 73056cce..85c74735 100644
  void __system_initArgv(void)
  {
     int i;
-@@ -235,9 +323,21 @@ void __system_initArgv(void)
+@@ -235,9 +328,21 @@ void __system_initArgv(void)
     }
     else
     {

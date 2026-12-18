@@ -13,6 +13,7 @@ Branch: `claude/admiring-mayer-hhxkhd`. App 0.7.3+14, VCkit Link 0.2.2.
 - "Hypothetical" = don't build it.
 - She is tired of long bug-testing loops: bundle fixes, one test per build, make screens self-explain.
 - Never commit ROMs or secrets. Signing key is in GitHub secrets (see `docs/signing.md`).
+- VCkit is planned to be free (Roxy, 2026-12-18).
 - Scope: VC games + plain ROM files. Not now: real 3DS game CIAs, Checkpoint/Azahar save sync, pictures.
 
 ## State

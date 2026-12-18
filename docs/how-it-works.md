@@ -325,8 +325,21 @@ Gambatte has no standalone 3DS app, so each game CIA is RetroArch with only the 
   the SD card shares its settings, and RetroArch's own core list can launch *that* RetroArch instead.
   RetroArch's `-c` option can't do this on the 3DS: its default path is put back during start-up, so
   the patch changes the default itself.
-- **First start writes `audio_resampler = "cc"`** to that file. RetroArch's default ("sinc") is the best
-  quality but costs a lot of CPU on the old 3DS; Gambatte's sound runs at 65 kHz, so it resamples a lot.
+- **Fixed settings on every start:** the patch writes `sdmc:/retroarch/vckit-fixed.cfg` and passes it with
+  `--appendconfig`, which RetroArch reads after its own settings, so these always win:
+  - `audio_driver = "dsp"`: the 3DS's real sound chip. The older `csnd` driver has more reported problems.
+    RetroArch falls back to `csnd` by itself if `sdmc:/3ds/dspfirm.cdc` is missing (it is in Azahar).
+  - `audio_resampler = "cc"`: RetroArch's default ("sinc") is the best quality but costs a lot of CPU on
+    the old 3DS, and Gambatte's sound runs at 65 kHz, so it resamples a lot.
+  - `audio_latency = "128"`: a bigger sound buffer for short slow-downs.
+  - `config_save_on_exit = "false"`, `history_list_enable = "false"`: closing took very long on the o3ds.
+    Best guess: RetroArch rewrote its whole 3,500-line settings file and its "recently played" lists to
+    the slow SD card. VCkit sets what matters on every start anyway.
+  - `fps_show = "true"`: test builds only, to read the speed off a photo.
+- **The pop at the end of a sound** (Roxy, o3ds): Game Boy sound rests at a raised level (DC offset), so
+  switching a channel off drops it suddenly; Pan Docs says this pops on real hardware too. Gambatte's
+  "cc" mode already has a filter for it. Still to find out: does the tablet's RetroArch pop too (then it's
+  the game) or only the 3DS (driver or resampler)?
 - Saves go to `sdmc:/retroarch/cores/savefiles/Gambatte/<rom name>.srm`, the same format as the tablet.
 - Tested in Azahar: boots straight in, full speed, the save survives a restart, `vckit.cfg` used.
 - Real o3ds, first test: slow and crackling, but that run used her existing RetroArch's settings/core.

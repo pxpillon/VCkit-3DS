@@ -20,10 +20,10 @@ index 2dbdfb9..c00b63f 100644
                        "ctr", sizeof(g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS]));
  
 diff --git a/os/ctr/ctr_system.c b/os/ctr/ctr_system.c
-index 73056cc..436d890 100644
+index 73056cc..6213df6 100644
 --- a/os/ctr/ctr_system.c
 +++ b/os/ctr/ctr_system.c
-@@ -198,6 +198,62 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
+@@ -198,6 +198,71 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
  	return cmdbuf[1];
  }
  
@@ -36,22 +36,31 @@ index 73056cc..436d890 100644
 + * VCkit's own settings file). */
 +bool vckit_booting = false;
 +
-+/* VCkit: first start of any VCkit Game Boy game: settings that suit the old
-+ * 3DS. RetroArch fills in everything else and keeps the file. */
-+static void vckit_seed_config(void)
++/* VCkit: settings VCkit sets on every start, written to a small file RetroArch
++ * reads after its own settings (--appendconfig), so these always win. Chosen for
++ * the old 3DS. */
++#define VCKIT_FIXED_CFG "sdmc:/retroarch/vckit-fixed.cfg"
++static void vckit_write_fixed_config(void)
 +{
-+   FILE *f = fopen("sdmc:/retroarch/vckit.cfg", "r");
-+   if (f)
-+   {
-+      fclose(f);
-+      return;
-+   }
++   FILE *f;
 +   mkdir("sdmc:/retroarch", 0777);
-+   f = fopen("sdmc:/retroarch/vckit.cfg", "w");
++   f = fopen(VCKIT_FIXED_CFG, "w");
 +   if (!f)
 +      return;
++   /* "dsp" is the 3DS's real sound chip; RetroArch falls back to "csnd" if the
++    * DSP firmware isn't on the SD card. */
++   fputs("audio_driver = \"dsp\"\n", f);
 +   /* The best-sounding resampler ("sinc") costs too much CPU on the old 3DS. */
 +   fputs("audio_resampler = \"cc\"\n", f);
++   /* A bigger sound buffer rides out short slow-downs instead of crackling. */
++   fputs("audio_latency = \"128\"\n", f);
++   /* Closing was very slow: RetroArch rewrote its whole settings file (3500 lines)
++    * and its "recently played" lists to the SD card. VCkit sets what matters
++    * here on every start, so neither is needed. */
++   fputs("config_save_on_exit = \"false\"\n", f);
++   fputs("history_list_enable = \"false\"\n", f);
++   /* Test builds: show the speed on screen. */
++   fputs("fps_show = \"true\"\n", f);
 +   fclose(f);
 +}
 +
@@ -86,7 +95,7 @@ index 73056cc..436d890 100644
  void __system_initArgv(void)
  {
     int i;
-@@ -235,9 +291,19 @@ void __system_initArgv(void)
+@@ -235,9 +300,21 @@ void __system_initArgv(void)
     }
     else
     {
@@ -95,14 +104,16 @@ index 73056cc..436d890 100644
 +      static char vckit_game[300];
        __system_argc    = 1;
 -      __system_argv    = (char**) malloc(sizeof(char**) * 2);
-+      __system_argv    = (char**) malloc(sizeof(char**) * 3);
++      __system_argv    = (char**) malloc(sizeof(char**) * 5);
        __system_argv[0] = "sdmc:/retroarch/retroarch";
 +      if (vckit_find_game(vckit_game, sizeof(vckit_game)))
 +      {
-+         __system_argv[1] = vckit_game;
-+         __system_argc    = 2;
++         vckit_write_fixed_config();
++         __system_argv[1] = "--appendconfig";
++         __system_argv[2] = VCKIT_FIXED_CFG;
++         __system_argv[3] = vckit_game;
++         __system_argc    = 4;
 +         vckit_booting    = true;
-+         vckit_seed_config();
 +      }
     }
     __system_argv[__system_argc] = NULL;

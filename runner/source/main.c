@@ -87,6 +87,24 @@ static u64 border_ticks_sec;     /* time spent on the border this second */
 
 static bool border_shown(void) { return sgb_game && border_opt && border_ready; }
 
+/* SGB mode (0.2.7): A while paused cycles it and restarts the game, so
+ * Roxy can compare. Kept per game (sgb.txt).
+ *  auto:  SGB for SGB games without a GBC mode (the default)
+ *  off:   never (GBC games: their own GBC colours; GB games: the GBC palette)
+ *  force: SGB for every SGB game, GBC-compatible ones too (romhacks of
+ *         Pokémon Red often add a GBC mode; this shows the SGB colours anyway)
+ * The screen says what the game really runs as, and what its header says,
+ * so it's clear whether the colours come from our SGB or from the ROM. */
+static const char *sgb_keys[3]  = { "auto", "off", "force" };
+static const char *sgb_core[3]  = { "auto", "disabled", "all" }; /* gambatte_sgb values */
+static const char *sgb_names[3] = { "auto", "off", "on, even for GBC games" };
+static int sgb_mode;
+static C2D_TextBuf mode_buf;
+static C2D_Text txt_mode, txt_running, txt_header;
+static u64 mode_shown_at;   /* "Running as ..." on the top screen for 3 s */
+static bool sgb_header;      /* the ROM says it supports the SGB: A does something */
+static bool reload_failed;   /* then nothing is saved on quit (the save memory is gone) */
+
 /* Once a frame, after the core ran */
 static void border_update(void)
 {
@@ -335,8 +353,8 @@ static const char *core_option(const char *key)
    if (!strcmp(key, "gambatte_audio_resampler"))     return opt_resampler;
    if (!strcmp(key, "gambatte_gb_hwmode"))           return "Auto";
    if (!strcmp(key, "gambatte_gb_bootloader"))       return "disabled";
-   /* VCkit's own (sgb.patch): SGB for SGB games without a GBC mode */
-   if (!strcmp(key, "gambatte_sgb"))                 return "auto";
+   /* VCkit's own (sgb.patch); A while paused switches it (0.2.7) */
+   if (!strcmp(key, "gambatte_sgb"))                 return sgb_core[sgb_mode];
    return NULL;
 }
 
@@ -1417,6 +1435,11 @@ static void draw_frame(bool paused)
       C2D_DrawRectSolid(0, 0, 0.55f, TOP_W, 30, C2D_Color32(0, 0, 0, 170));
       C2D_DrawText(&txt_diag, C2D_WithColor, 4, 1, 0.6f, 0.45f, 0.45f, white);
    }
+   if (mode_shown_at && osGetTime() - mode_shown_at < 3000)
+   {
+      C2D_DrawRectSolid(0, SCR_H - 52, 0.55f, TOP_W, 26, C2D_Color32(0, 0, 0, 190));
+      draw_centered(&txt_running, TOP_W / 2.0f, SCR_H - 48, 0.5f, white);
+   }
    if (filter_shown_at && osGetTime() - filter_shown_at < 2000)
    {
       C2D_DrawRectSolid(0, SCR_H - 26, 0.55f, TOP_W, 26, C2D_Color32(0, 0, 0, 190));
@@ -1434,8 +1457,11 @@ static void draw_frame(bool paused)
       draw_centered(&txt_paused4, BOT_W / 2.0f, 200, 0.45f, dim);
       draw_centered(strcmp(opt_resampler, "cc") ? &txt_res_sinc : &txt_res_cc,
             BOT_W / 2.0f, 175, 0.45f, white);
+      draw_centered(&txt_running, BOT_W / 2.0f, 4, 0.45f, white);
+      draw_centered(&txt_header, BOT_W / 2.0f, 20, 0.4f, dim);
+      draw_centered(&txt_mode, BOT_W / 2.0f, 38, 0.45f, white);
       if (sgb_game)
-         draw_centered(border_opt ? &txt_border_on : &txt_border_off, BOT_W / 2.0f, 30, 0.45f, white);
+         draw_centered(border_opt ? &txt_border_on : &txt_border_off, BOT_W / 2.0f, 56, 0.45f, white);
    }
    else
    {
@@ -1539,6 +1565,78 @@ static int gesture_update(bool touching, int ty)
    return GESTURE_TAP;
 }
 
+/* ---------- SGB mode switch (0.2.7) ---------- */
+static struct retro_game_info game_info;
+
+/* What the game runs as and what its header says, laid out again on change */
+static void mode_texts(void)
+{
+   const u8 *rom = (const u8*)game_info.data;
+   bool hdr_sgb = game_info.size > 0x14B && rom[0x146] == 0x03 && rom[0x14B] == 0x33;
+   u8 cgb = game_info.size > 0x143 ? rom[0x143] : 0;
+   char a[100], b[100], c[100];
+   snprintf(a, sizeof(a), "Running as: %s", sgb_game ? "Super Game Boy (VCkit's SGB colours)" :
+         (cgb & 0x80) ? "Game Boy Color (the ROM's own colours)" : "Game Boy (GBC palette)");
+   snprintf(b, sizeof(b), "ROM header: SGB support %s, GBC mode %s", hdr_sgb ? "yes" : "no",
+         cgb == 0xC0 ? "only" : (cgb & 0x80) ? "yes" : "no");
+   sgb_header = hdr_sgb;
+   if (hdr_sgb)
+      snprintf(c, sizeof(c), "A: SGB mode %s (restarts the game)", sgb_names[sgb_mode]);
+   else
+      snprintf(c, sizeof(c), "Not a Super Game Boy game");
+   C2D_TextBufClear(mode_buf);
+   C2D_TextParse(&txt_running, mode_buf, a);
+   C2D_TextParse(&txt_header, mode_buf, b);
+   C2D_TextParse(&txt_mode, mode_buf, c);
+   C2D_TextOptimize(&txt_running);
+   C2D_TextOptimize(&txt_header);
+   C2D_TextOptimize(&txt_mode);
+}
+
+static void sgb_mode_load(void)
+{
+   char p[300], w[8] = "";
+   FILE *f;
+   int m;
+   snprintf(p, sizeof(p), "%s/sgb.txt", game_dir);
+   if ((f = fopen(p, "r")))
+   {
+      if (fscanf(f, "%7s", w) == 1)
+         for (m = 0; m < 3; m++)
+            if (!strcmp(w, sgb_keys[m]))
+               sgb_mode = m;
+      fclose(f);
+   }
+}
+
+/* Next SGB mode: save, then load the game again (the hardware is picked at load) */
+static bool sgb_mode_step(void)
+{
+   char p[300], txt[16];
+   sgb_mode = (sgb_mode + 1) % 3;
+   snprintf(p, sizeof(p), "%s/sgb.txt", game_dir);
+   snprintf(txt, sizeof(txt), "%s\n", sgb_keys[sgb_mode]);
+   write_small_file(p, txt);
+   while (io_save_busy)
+      svcSleepThread(1000000); /* a background save still going: let it finish */
+   saves_write(true);
+   retro_unload_game();
+   if (!retro_load_game(&game_info))
+   {
+      dlog("SGB mode %s: the game didn't load again", sgb_keys[sgb_mode]);
+      return false;
+   }
+   saves_load();
+   sgb_game     = gambatte_sgb_active();
+   border_ready = false;
+   border_serial = ~0u;
+   mode_texts();
+   mode_shown_at = osGetTime();
+   dlog("SGB mode %s: game restarted, %s", sgb_keys[sgb_mode],
+         sgb_game ? "running as Super Game Boy" : "not SGB");
+   return true;
+}
+
 /* ---------- Start and main loop ---------- */
 static void fail(const char *msg)
 {
@@ -1565,7 +1663,6 @@ static void fail(const char *msg)
 
 int main(void)
 {
-   struct retro_game_info info;
    void *rom = NULL;
    size_t rom_len;
    u64 tid = 0;
@@ -1582,6 +1679,7 @@ int main(void)
    bot_target = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
    text_buf   = C2D_TextBufNew(256);
    static_buf = C2D_TextBufNew(512);
+   mode_buf   = C2D_TextBufNew(256);
    text_once(&txt_top_hint,  "Swipe up on the bottom screen to play up here");
    text_once(&txt_top_hint2, "Tap the bottom screen to pause");
    text_once(&txt_bot_hint,  "Swipe down to play on this screen");
@@ -1689,11 +1787,13 @@ int main(void)
       fail("Couldn't read the game file");
       goto out;
    }
-   memset(&info, 0, sizeof(info));
-   info.path = game_path;
-   info.data = rom;
-   info.size = rom_len;
-   if (!retro_load_game(&info))
+   memset(&game_info, 0, sizeof(game_info));
+   game_info.path = game_path;
+   game_info.data = rom;
+   game_info.size = rom_len;
+   sgb_mode_load();
+   dlog("SGB mode: %s", sgb_keys[sgb_mode]);
+   if (!retro_load_game(&game_info))
    {
       fail("The emulator couldn't start this game");
       goto out;
@@ -1712,7 +1812,8 @@ int main(void)
       dlog("Super Game Boy game: SGB colours on, border %s", border_opt ? "on" : "off");
    }
    else if (rom_len > 0x14B && ((u8*)rom)[0x146] == 0x03 && ((u8*)rom)[0x14B] == 0x33)
-      dlog("made for the Super Game Boy too, but it has GBC colours: runs as GBC");
+      dlog("made for the Super Game Boy too, but it has a GBC mode: runs as GBC (SGB mode %s)", sgb_keys[sgb_mode]);
+   mode_texts();
    tilt_game = rom_len > 0x147 && ((u8*)rom)[0x147] == 0x22;
    if (tilt_game)
    {
@@ -1805,6 +1906,19 @@ int main(void)
          opt_resampler   = strcmp(opt_resampler, "cc") ? "cc" : "sinc";
          options_changed = true; /* the core asks on its next frame */
          dlog("sound resampler: %s", opt_resampler);
+      }
+      if (paused && sgb_header && (hidKeysDown() & KEY_A))
+      {
+         if (!sgb_mode_step())
+         {
+            reload_failed = true;
+            fail("The emulator couldn't start this game again");
+            break;
+         }
+         paused = false; /* play on, the top screen says what it runs as */
+         if (audio_ok)
+            ndspChnSetPaused(0, false);
+         loop_prev = 0;
       }
       if (paused && sgb_game && (hidKeysDown() & KEY_X))
       {
@@ -1916,7 +2030,8 @@ int main(void)
    pgo_write();
 #endif
    log_flush();
-   saves_write(true);
+   if (!reload_failed)
+      saves_write(true);
    snd_thread_stop(); /* finishes the last frame's sound first */
    retro_unload_game();
    retro_deinit();
@@ -1930,6 +2045,7 @@ out:
    free(io_save_copy);
    C2D_TextBufDelete(text_buf);
    C2D_TextBufDelete(static_buf);
+   C2D_TextBufDelete(mode_buf);
    if (pre_target)
       C3D_RenderTargetDelete(pre_target);
    if (pre_tex.data)

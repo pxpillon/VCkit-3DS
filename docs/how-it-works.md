@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.6)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.7)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -682,6 +682,13 @@ inside stays MIT.
     it changes (new border, its ~2.4 s fade, or colour 0, which shows through it): colour indexes are worked out
     once per new border, then only the palette is applied. Scaling: fit to height = 1.07x (274x240); sharp bilinear
     pre-scales 2x instead of 3x (3x would need a 768x672 texture; 512x448 fits the 512x512 one); integer = 1x.
+  - **SGB mode switch (0.2.7):** Roxy wanted to tell whether the colours come from our SGB or from the ROM
+    itself (romhacks of Pokémon Red often add a GBC mode). **A while paused** cycles `auto` -> `off` ->
+    `force` (SGB even for GBC-compatible games; GBC-only games can't), kept in `<TitleID>/sgb.txt`. The
+    hardware is picked when a game loads, so the switch saves, unloads and loads the game again (it restarts).
+    The pause screen, and the top screen for 3 s after a switch, say what it runs as ("Super Game Boy (VCkit's
+    SGB colours)", "Game Boy Color (the ROM's own colours)", "Game Boy (GBC palette)") and what the header says
+    (SGB support, GBC mode yes/no/only). Only offered for games whose header says SGB.
   - **Log:** "Super Game Boy game: ..." at start, "SGB: the game sent its border", and once a second
     "Super Game Boy per frame: colouring X ms, border to the GPU Y ms".
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a

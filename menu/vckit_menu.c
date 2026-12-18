@@ -10,11 +10,11 @@
 #define BOTH (VKM_SYS_SNES | VKM_SYS_GB)
 const vkm_setting vkm_settings[] = {
    { "screen",     "Game screen",        "Screen",      BOTH, { "Top", "Bottom" }, 0 },
-   { "aspect",     "Shape",              "Screen",      BOTH, { "Original", "4:3 (TV)", "Fill screen" }, 0 },
-   { "scaling",    "Size",               "Screen",      BOTH, { "Whole steps", "As big as fits" }, 0 },
-   { "smooth",     "Smoothing",          "Screen",      VKM_SYS_GB, { "Off", "On" }, 0 },
-   { "smooth_snes","Smoothing",          "Screen",      VKM_SYS_SNES, { "Off", "On", "Balanced" }, 0 },
-   { "border",     "Border picture",     "Screen",      BOTH, { "Off", "On" }, 1 },
+   { "aspect",     "Aspect ratio",       "Screen",      BOTH, { "Original", "4:3", "Stretch" }, 0 },
+   { "scaling",    "Scaling",            "Screen",      BOTH, { "Integer", "Fit" }, 0 },
+   { "smooth",     "Bilinear filter",    "Screen",      VKM_SYS_GB, { "Off", "On" }, 0 },
+   { "smooth_snes","Bilinear filter",    "Screen",      VKM_SYS_SNES, { "Off", "On", "Balanced" }, 0 },
+   { "border",     "Overlay",            "Screen",      BOTH, { "Off", "On" }, 1 },
    { "fps",        "Show speed (FPS)",   "Screen",      BOTH, { "Off", "On" }, 0 },
    { "volume",     "Volume",             "Sound",       BOTH, { "50%", "75%", "100%", "125%", "150%" }, 2 },
    { "circlepad",  "Circle Pad as D-Pad","Controls",    BOTH, { "Off", "On" }, 1 },

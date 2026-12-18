@@ -6,6 +6,7 @@ Branch: `claude/vigilant-dijkstra-keo4j9` (earlier: `claude/admiring-mayer-hhxkh
 ## Who and how
 
 - Roxy: new to the technical side, Galaxy Tab S7 (no PC), original 3DS (o3ds) with Luma.
+- Use the real technical terms (aspect ratio, scaling, bilinear filter...): she knows them, don't dumb them down.
 - Short, plain replies. No code blocks for prose. Say what's confirmed vs guessed.
 - **Research first** (how it's normally done, better existing tools) before building. She will call you
   out ("research ya dingus") if you guess.

@@ -1,0 +1,927 @@
+diff --git a/Makefile.common b/Makefile.common
+index 67cae25..0172c75 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -34,6 +34,7 @@ SOURCES_CXX := \
+ 	$(CORE_DIR)/mem/huc3.cpp \
+ 	$(CORE_DIR)/mem/memptrs.cpp \
+ 	$(CORE_DIR)/mem/rtc.cpp \
++	$(CORE_DIR)/mem/sgb.cpp \
+ 	$(CORE_DIR)/sound/channel1.cpp \
+ 	$(CORE_DIR)/sound/channel2.cpp \
+ 	$(CORE_DIR)/sound/channel3.cpp \
+diff --git a/libgambatte/libretro/libretro.cpp b/libgambatte/libretro/libretro.cpp
+index e6d9d36..af16cbb 100644
+--- a/libgambatte/libretro/libretro.cpp
++++ b/libgambatte/libretro/libretro.cpp
+@@ -1,5 +1,4 @@
+ #include <stdlib.h>
+-
+ #include <libretro.h>
+ #include <libretro_core_options.h>
+ #include "gambatte_log.h"
+@@ -8,6 +7,7 @@
+ #include "gambatte.h"
+ #include "gbcpalettes.h"
+ #include "bootloader.h"
++#include "../src/mem/sgb.h"
+ #ifdef HAVE_NETWORK
+ #include "net_serial.h"
+ #include "link_serial.h"
+@@ -1969,7 +1969,7 @@ void retro_reset()
+    /* gb.reset() now preserves battery-backed SRAM and RTC
+     * automatically (matching real Game Boy behavior), so the
+     * old new[]/memcpy/delete[] dance is no longer needed. */
+-   gb.reset();
++   gambatte::sgb_reset(); gb.reset();
+ #ifdef DUAL_MODE
+    gb2.reset();
+ #endif
+@@ -2887,8 +2887,8 @@ static void check_variables(bool startup)
+       return;
+    }
+ 
+-   // else it is a GB-mono game -> set a color palette
+-
++   // else it is a GB-mono game -> set a color palette (VCkit SGB: not when the Super Game Boy colours it)
++   if (gambatte::sgb_on) { gb.setColorCorrection(false); return; }
+    if (strcmp(var.value, "disabled") == 0)
+       gb_colorization_enable = GB_COLORIZATION_DISABLED;
+    else if (strcmp(var.value, "auto") == 0)
+@@ -3006,7 +3006,7 @@ static void check_variables(bool startup)
+    }
+ }
+ 
+-bool retro_load_game(const struct retro_game_info *info)
++static unsigned vckit_sgb_pick(const struct retro_game_info *info, unsigned flags); bool retro_load_game(const struct retro_game_info *info)
+ {
+    bool can_dupe = false;
+ 
+@@ -3171,8 +3171,8 @@ bool retro_load_game(const struct retro_game_info *info)
+       }
+    }
+ 
+-   if (gb.load(info->data, info->size, flags) != 0)
+-      return false;
++   flags = vckit_sgb_pick(info, flags);
++   if (gb.load(info->data, info->size, flags) != 0) { gambatte::sgb_stop(); return false; }
+ #ifdef DUAL_MODE
+    if (gb2.load(info->data, info->size, flags) != 0)
+       return false;
+@@ -3254,7 +3254,7 @@ bool retro_load_game_special(unsigned, const struct retro_game_info*, size_t) {
+ 
+ void retro_unload_game()
+ {
+-   rom_loaded = false;
++   rom_loaded = false; gambatte::sgb_stop();
+ #ifdef HAVE_NETWORK
+    /* Off the bus before the machine goes away. */
+    gb_link_serial.stop();
+@@ -3503,7 +3503,7 @@ void retro_run()
+    while (gb2.runFor(video_buf + GB_SCREEN_WIDTH, VIDEO_PITCH, sound_buf.u32, samples) == -1) {}
+ #endif
+ 
+-   /* Perform interframe blending, if required */
++   /* Perform interframe blending, if required */ /* (VCkit SGB first: colour the finished frame; LCDC bit 7 off = blank) */ if (gambatte::sgb_on) gambatte::sgb_update_screen(!(((const unsigned char*)gb.oamram_ptr())[0x140] & 0x80));
+    if (blend_frames)
+       blend_frames();
+ 
+@@ -3552,3 +3552,36 @@ void retro_run()
+ 
+ unsigned retro_api_version() { return RETRO_API_VERSION; }
+ 
++
++/* VCkit SGB (at the end of the file, so no line above moves: PGO).
++ * Host option "gambatte_sgb" (VCkit's own):
++ *  "auto" (default): games made for the Super Game Boy that have no Game Boy
++ *                    Color mode run as SGB; GBC-compatible ones keep their
++ *                    GBC colours
++ *  "all":            every SGB game runs as SGB, GBC-compatible ones too
++ *  "disabled":       never
++ * An SGB game says so in its header: 0x146 = 0x03 and the old licensee code
++ * 0x14B = 0x33. 0x143 bit 7 = it has a GBC mode (0xC0 = GBC only). */
++static unsigned vckit_sgb_pick(const struct retro_game_info *info, unsigned flags)
++{
++   const unsigned char *rom = (const unsigned char*)info->data;
++   struct retro_variable sv = {0};
++   const char *mode = "auto";
++   sv.key = "gambatte_sgb";
++   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &sv) && sv.value)
++      mode = sv.value;
++   gambatte::sgb_stop();
++   if (info->size < 0x150)
++      return flags;
++   bool sgb_game = rom[0x146] == 0x03 && rom[0x14B] == 0x33;
++   bool gbc_game = rom[0x143] & 0x80;
++   bool use = sgb_game && !(flags & gambatte::GB::FORCE_CGB) &&
++         ((!strcmp(mode, "auto") && !gbc_game) ||
++          (!strcmp(mode, "all") && rom[0x143] != 0xC0));
++   if (!use)
++      return flags;
++   /* the SGB must exist before gb.load: the start-up registers depend on it */
++   gambatte::sgb_start(rom, (uint16_t*)video_buf, VIDEO_PITCH);
++   gambatte_log(RETRO_LOG_INFO, "Super Game Boy mode on.\n");
++   return flags | gambatte::GB::FORCE_DMG;
++}
+diff --git a/libgambatte/src/gambatte-memory.cpp b/libgambatte/src/gambatte-memory.cpp
+index 94f5eb0..5f92deb 100644
+--- a/libgambatte/src/gambatte-memory.cpp
++++ b/libgambatte/src/gambatte-memory.cpp
+@@ -27,7 +27,7 @@
+ #endif
+ #include <cstring>
+ 
+-namespace gambatte {
++namespace gambatte { /* VCkit SGB (mem/sgb.cpp), declared here on one line so no line moves (PGO) */ extern bool sgb_on; void sgb_on_joypad(unsigned); unsigned sgb_joypad_index();
+ 
+ Memory::Memory(Interrupter const &interrupter) :
+ #ifdef HAVE_NETWORK
+@@ -535,7 +535,7 @@ unsigned long Memory::resetCounters(unsigned long cc) {
+ }
+ 
+ void Memory::updateInput() {
+-	unsigned state = 0xF;
++	unsigned state = 0xF; if (sgb_on) sgb_on_joypad(ioamhram_[0x100]);
+ 
+ 	if ((ioamhram_[0x100] & 0x30) != 0x30 && getInput_) {
+ 		unsigned input = (*getInput_)();
+@@ -550,7 +550,7 @@ void Memory::updateInput() {
+ 	if (state != 0xF && (ioamhram_[0x100] & 0xF) == 0xF)
+ 		intreq_.flagIrq(0x10);
+ 
+-	ioamhram_[0x100] = (ioamhram_[0x100] & -0x10u) | state;
++	if (sgb_on && (ioamhram_[0x100] & 0x30) == 0x30) { state -= sgb_joypad_index(); } ioamhram_[0x100] = (ioamhram_[0x100] & -0x10u) | state;
+ }
+ 
+ void Memory::updateOamDma(unsigned long const cc) {
+diff --git a/libgambatte/src/initstate.cpp b/libgambatte/src/initstate.cpp
+index 21c6ddf..7d06927 100644
+--- a/libgambatte/src/initstate.cpp
++++ b/libgambatte/src/initstate.cpp
+@@ -1147,7 +1147,7 @@ static void setInitialDmgIoamhram(unsigned char ioamhram[]) {
+ 
+ } // anon namespace
+ 
+-void gambatte::setInitState(SaveState &state, bool const cgb, bool const gbaCgbMode, bool const clearSram) {
++namespace gambatte { extern bool sgb_on; } void gambatte::setInitState(SaveState &state, bool const cgb, bool const gbaCgbMode, bool const clearSram) {
+ 	static unsigned char const cgbObjpDump[0x40] = {
+ 		0x00, 0x00, 0xF2, 0xAB,
+ 		0x61, 0xC2, 0xD9, 0xBA,
+@@ -1178,6 +1178,8 @@ void gambatte::setInitState(SaveState &state, bool const cgb, bool const gbaCgbM
+ 	state.cpu.f = 0xB0;
+ 	state.cpu.h = 0x01;
+ 	state.cpu.l = 0x4D;
++	/* VCkit SGB: the registers a Super Game Boy's boot ROM leaves (Pan Docs, Power Up Sequence) */
++	if (!cgb && sgb_on) { state.cpu.c = 0x14; state.cpu.e = 0x00; state.cpu.f = 0x00; state.cpu.h = 0xC0; state.cpu.l = 0x60; }
+ 	state.cpu.skip = false;
+ 
+ 	/* On a real Game Boy, battery-backed cartridge RAM survives a
+diff --git a/libgambatte/src/mem/sgb.cpp b/libgambatte/src/mem/sgb.cpp
+new file mode 100644
+index 0000000..82a2b6c
+--- /dev/null
++++ b/libgambatte/src/mem/sgb.cpp
+@@ -0,0 +1,681 @@
++/* Super Game Boy (VCkit). See sgb.h for what this is and where it comes from.
++ *
++ * Ported from pokemon-speedrunning/gambatte-core libgambatte/src/mem/sgb.cpp
++ * (Copyright (C) 2007 sinamas and the gambatte-core contributors, GPLv2).
++ *
++ * How a Super Game Boy game talks to the SNES: it writes bits to the joypad
++ * register, P14/P15 (0xFF00 bits 4 and 5). Both low = reset (start of a
++ * packet), then for each bit: P15 low (0x10 written) = a 1, P14 low (0x20) =
++ * a 0, each followed by both high (0x30). 128 bits = one 16-byte packet; the
++ * first byte says the command (bits 3-7) and how many packets it has (bits
++ * 0-2). Colours are BGR555, like a Game Boy Color's.
++ *
++ * What the SNES does with the picture: the Game Boy's 4 shades (after its own
++ * BGP/OBP palettes) are coloured with one of 4 SGB palettes, chosen per 8x8
++ * cell (20x18 cells: the "attribute map"). Colour 0 is shared by all four.
++ * Big data (palette sets, attribute files, border tiles and map) can't fit in
++ * packets: the game puts it on the screen as tile data and sends a *_TRN
++ * command, and the SNES reads the screen a few frames later (onTransfer).
++ */
++#include "sgb.h"
++
++#include <cstring>
++#include <algorithm>
++
++/* The runner's clock (sound-profile-async.patch): the SGB's time per frame
++ * goes in the debug log */
++extern "C" unsigned long long (*gambatte_prof_clock)(void);
++extern "C" { unsigned long long gambatte_prof_sgb_ticks = 0; }
++
++namespace gambatte {
++
++bool sgb_on = false;
++
++namespace {
++
++enum Command {
++	PAL01    = 0x00,
++	PAL23    = 0x01,
++	PAL03    = 0x02,
++	PAL12    = 0x03,
++	ATTR_BLK = 0x04,
++	ATTR_LIN = 0x05,
++	ATTR_DIV = 0x06,
++	ATTR_CHR = 0x07,
++	SOUND    = 0x08,
++	SOU_TRN  = 0x09,
++	PAL_SET  = 0x0A,
++	PAL_TRN  = 0x0B,
++	ATRC_EN  = 0x0C,
++	TEST_EN  = 0x0D,
++	ICON_EN  = 0x0E,
++	DATA_SND = 0x0F,
++	DATA_TRN = 0x10,
++	MLT_REQ  = 0x11,
++	JUMP     = 0x12,
++	CHR_TRN  = 0x13,
++	PCT_TRN  = 0x14,
++	ATTR_TRN = 0x15,
++	ATTR_SET = 0x16,
++	MASK_EN  = 0x17,
++	OBJ_TRN  = 0x18,
++	PAL_PRI  = 0x19,
++	HIGH     = 0x80 // for CHR_TRN
++};
++
++struct Sgb {
++	unsigned char transfer;
++	unsigned char packet[0x10];
++	unsigned char command[0x10 * 7];
++	unsigned char commandIndex;
++	bool disableCommands;
++
++	unsigned char joypadIndex;
++	unsigned char lastJoypad; /* P14/P15 as last seen (they start low: 0xFF00 = 0xCF) */
++	unsigned char joypadMask;
++
++	uint16_t *videoBuf;
++	std::ptrdiff_t pitch;
++	unsigned char frameBuf[160 * 144]; /* the last shown frame, as shades 0-3 */
++
++	unsigned short systemColors[512 * 4]; /* PAL_TRN: 512 palettes to pick from */
++	unsigned short colors[4 * 4];         /* the 4 palettes in use (BGR555) */
++	uint16_t palette[4 * 4];              /* the same, as RGB565 */
++	unsigned char systemAttributes[0x1000]; /* ATTR_TRN: 45 attribute files of 90 bytes */
++	unsigned char attributes[20 * 18];      /* palette per 8x8 cell */
++
++	unsigned char tiles[256 * 8 * 4];      /* CHR_TRN: border tiles (SNES 4bpp) */
++	unsigned char systemTiles[256 * 8 * 4];
++	unsigned short tilemap[32 * 32];       /* PCT_TRN: border map ... */
++	unsigned short systemTilemap[32 * 32];
++	unsigned short tileColors[16 * 4];     /* ... and its 4 palettes of 16 */
++	unsigned short systemTileColors[16 * 4];
++	unsigned char borderFade;
++	bool hasBorder;
++
++	unsigned char pending;
++	unsigned char pendingCount;
++	unsigned char mask;
++
++	/* For the host's border: a colour index per pixel (0 = colour 0,
++	 * else palette * 16 + colour), rebuilt when the border's tiles or map
++	 * change; the colours are applied when the host asks */
++	unsigned char borderIdx[256 * 224];
++	unsigned borderSerial;
++};
++
++Sgb s;
++unsigned char header[0x150]; /* the cartridge header, for sgb_reset */
++
++uint16_t toRgb565(unsigned bgr15) {
++	unsigned r = bgr15 & 0x1F, g = (bgr15 >> 5) & 0x1F, b = (bgr15 >> 10) & 0x1F;
++	return (uint16_t)(r << 11 | (g << 1 | g >> 4) << 5 | b);
++}
++
++uint16_t toRgb565(unsigned bgr15, unsigned fade) {
++	int const r = (int)(bgr15 & 0x1F) - (int)fade;
++	int const g = (int)((bgr15 >> 5) & 0x1F) - (int)fade;
++	int const b = (int)((bgr15 >> 10) & 0x1F) - (int)fade;
++	return toRgb565(std::max(r, 0) | (std::max(g, 0) << 5) | (std::max(b, 0) << 10));
++}
++
++void refreshPalettes() {
++	uint16_t const old0 = s.palette[0];
++	for (unsigned i = 0; i < 16; i++)
++		s.palette[i] = toRgb565(s.colors[i * ((i & 3) != 0)]);
++	if (s.palette[0] != old0)
++		s.borderSerial++; /* colour 0 shows through the border */
++}
++
++/* The border's colour indexes, from the tiles and map now in use */
++void buildBorderIdx() {
++	std::memset(s.borderIdx, 0, sizeof s.borderIdx);
++	for (unsigned tileY = 0; tileY < 28; tileY++) {
++		for (unsigned tileX = 0; tileX < 32; tileX++) {
++			unsigned short tile = s.systemTilemap[tileY * 32 + tileX];
++			if (tile & 0x300)
++				continue;
++
++			unsigned char flipX = (tile & 0x4000) ? 0 : 7;
++			unsigned char flipY = (tile & 0x8000) ? 7 : 0;
++			unsigned char pal = (tile >> 10) & 3;
++			for (unsigned y = 0; y < 8; y++) {
++				unsigned base = (tile & 0xFF) * 32 + (y ^ flipY) * 2;
++				for (unsigned x = 0; x < 8; x++) {
++					unsigned char bit = 1 << (x ^ flipX);
++					unsigned char color =
++					((s.systemTiles[base + 0x00] & bit) ? 1 : 0) |
++					((s.systemTiles[base + 0x01] & bit) ? 2 : 0) |
++					((s.systemTiles[base + 0x10] & bit) ? 4 : 0) |
++					((s.systemTiles[base + 0x11] & bit) ? 8 : 0);
++					if (color)
++						s.borderIdx[(tileY * 8 + y) * 256 + tileX * 8 + x] = pal * 16 + color;
++				}
++			}
++		}
++	}
++	s.borderSerial++;
++}
++
++unsigned char readCmdBuf(unsigned offset) {
++	/* Corrupt commands can read past the 7-packet buffer; what lies behind
++	 * it in SNES memory is zeros here (gambatte-core also emulates the logo
++	 * and hook buffers there; without a boot ROM they are empty) */
++	if (offset < sizeof s.command)
++		return s.command[offset];
++	return 0;
++}
++
++void writeAttrRect(unsigned x, unsigned y, unsigned width, unsigned height, unsigned char pal) {
++	unsigned attrIndex = y * 20 + x;
++	if (width == 0)
++		width = 0x100;
++	if (height == 0)
++		height = 0x100;
++
++	for (unsigned yOffset = 0; yOffset < height; yOffset++) {
++		for (unsigned xOffset = 0; xOffset < width; xOffset++) {
++			if (attrIndex + xOffset >= sizeof s.attributes)
++				return;
++
++			s.attributes[attrIndex + xOffset] = pal;
++		}
++
++		attrIndex += 20;
++	}
++}
++
++void setAttrFile(unsigned attr) {
++	unsigned attrFileIndex = attr * 90;
++	unsigned attrIndex = 0;
++	for (unsigned i = 0; i < 90; i++) {
++		unsigned char b = 0;
++		if (attrFileIndex < sizeof s.systemAttributes)
++			b = s.systemAttributes[attrFileIndex];
++
++		s.attributes[attrIndex++] = b >> 6;
++		s.attributes[attrIndex++] = (b >> 4) & 3;
++		s.attributes[attrIndex++] = (b >> 2) & 3;
++		s.attributes[attrIndex++] = b & 3;
++
++		attrFileIndex++;
++	}
++}
++
++void palnn(unsigned a, unsigned b) {
++	unsigned short color[7];
++	for (unsigned i = 0; i < 7; i++)
++		color[i] = s.command[1 + i * 2] | s.command[1 + i * 2 + 1] << 8;
++
++	s.colors[0 * 4 + 0] = color[0];
++	s.colors[a * 4 + 1] = color[1];
++	s.colors[a * 4 + 2] = color[2];
++	s.colors[a * 4 + 3] = color[3];
++	s.colors[b * 4 + 1] = color[4];
++	s.colors[b * 4 + 2] = color[5];
++	s.colors[b * 4 + 3] = color[6];
++
++	refreshPalettes();
++}
++
++void attrBlk() {
++	unsigned nset = s.command[1] & 0x1F;
++	if (nset == 0)
++		nset = 0x100;
++
++	for (unsigned i = 0; i < nset; i++) {
++		unsigned ctrl = readCmdBuf(2 + i * 6 + 0) & 7;
++		unsigned pals = readCmdBuf(2 + i * 6 + 1);
++		unsigned x1 = readCmdBuf(2 + i * 6 + 2) & 0x1F;
++		unsigned y1 = readCmdBuf(2 + i * 6 + 3) & 0x1F;
++		unsigned x2 = readCmdBuf(2 + i * 6 + 4) & 0x1F;
++		unsigned y2 = readCmdBuf(2 + i * 6 + 5) & 0x1F;
++
++		bool inside = ctrl & 1;
++		bool line = ctrl & 2;
++		bool outside = ctrl & 4;
++
++		unsigned char insidepal = pals & 3;
++		unsigned char linepal = pals >> 2 & 3;
++		unsigned char outsidepal = pals >> 4 & 3;
++
++		if (ctrl == 1) {
++			line = true;
++			linepal = insidepal;
++		} else if (ctrl == 4) {
++			line = true;
++			linepal = outsidepal;
++		}
++
++		if (inside)
++			writeAttrRect(x1 + 1, y1 + 1, (x2 - x1 - 1) & 0xFF, (y2 - y1 - 1) & 0xFF, insidepal);
++
++		if (outside) {
++			if (y1 != 0)
++				writeAttrRect(0, 0, 20, y1, outsidepal);
++
++			if (y2 < 17)
++				writeAttrRect(0, y2 + 1, 20, 17 - y2, outsidepal);
++
++			if (x1 != 0)
++				writeAttrRect(0, y1, x1, (y2 - y1 + 1) & 0xFF, outsidepal);
++
++			if (x2 < 19)
++				writeAttrRect(x2 + 1, y1, 19 - x2, (y2 - y1 + 1) & 0xFF, outsidepal);
++		}
++
++		if (line) {
++			writeAttrRect(x1, y1, (x2 - x1 + 1) & 0xFF, 1, linepal);
++			writeAttrRect(x1, y2, (x2 - x1 + 1) & 0xFF, 1, linepal);
++			writeAttrRect(x1, y1, 1, (y2 - y1 + 1) & 0xFF, linepal);
++			writeAttrRect(x2, y1, 1, (y2 - y1 + 1) & 0xFF, linepal);
++		}
++	}
++}
++
++void attrLin() {
++	unsigned nset = s.command[1];
++	if (nset == 0)
++		nset = 0x100;
++
++	for (unsigned i = 0; i < nset; i++) {
++		unsigned char v = readCmdBuf(i + 2);
++		unsigned line = v & 0x1F;
++		unsigned pal = v >> 5 & 3;
++		if (v & 0x80) // horizontal
++			writeAttrRect(0, line, 20, 1, pal);
++		else // vertical
++			writeAttrRect(line, 0, 1, 18, pal);
++	}
++}
++
++void attrDiv() {
++	unsigned char v = s.command[1];
++
++	unsigned char highpal = v & 3;
++	unsigned char lowpal = v >> 2 & 3;
++	unsigned char linepal = v >> 4 & 3;
++
++	unsigned pos = s.command[2] & 0x1F;
++
++	std::memset(s.attributes, lowpal, sizeof s.attributes);
++
++	if (v & 0x40) { // horizontal
++		writeAttrRect(0, pos, 20, 1, linepal);
++		if (pos < 17)
++			writeAttrRect(0, pos + 1, 20, 17 - pos, highpal);
++	} else { // vertical
++		writeAttrRect(pos, 0, 1, 18, linepal);
++		if (pos < 19)
++			writeAttrRect(pos + 1, 0, 19 - pos, 18, highpal);
++	}
++}
++
++void attrChr() {
++	unsigned x = s.command[1] & 0x1F;
++	unsigned y = s.command[2] & 0x1F;
++	unsigned nset = (s.command[3] | s.command[4] << 8) & 0x1FF;
++	if (nset == 0)
++		nset = 0x10000;
++
++	unsigned vertical = s.command[5] & 1;
++
++	for (unsigned i = 0; i < nset; i++) {
++		unsigned char v = readCmdBuf(i / 4 + 6);
++		unsigned char pal = (v >> (((~i) & 3) << 1)) & 3;
++		unsigned attrIndex = y * 20 + x;
++		if (attrIndex < sizeof s.attributes)
++			s.attributes[attrIndex] = pal;
++
++		if (vertical) {
++			y = (y + 1) & 0xFF;
++			if (y == 18) {
++				y = 0;
++				x = (x + 1) & 0xFF;
++				if (x == 20)
++					break;
++			}
++		} else {
++			x = (x + 1) & 0xFF;
++			if (x == 20) {
++				x = 0;
++				y = (y + 1) & 0xFF;
++				if (y == 18)
++					break;
++			}
++		}
++	}
++}
++
++void attrSet() {
++	setAttrFile(s.command[1] & 0x3F);
++	if (s.command[1] & 0x40)
++		s.mask = 0;
++}
++
++void palSet() {
++	for (unsigned i = 0; i < 4; i++) {
++		unsigned p = (s.command[1 + i * 2] | (s.command[1 + i * 2 + 1] << 8)) & 0x1FF;
++		s.colors[i * 4 + 0] = s.systemColors[p * 4 + 0];
++		s.colors[i * 4 + 1] = s.systemColors[p * 4 + 1];
++		s.colors[i * 4 + 2] = s.systemColors[p * 4 + 2];
++		s.colors[i * 4 + 3] = s.systemColors[p * 4 + 3];
++	}
++
++	if (s.command[9] & 0x80)
++		setAttrFile(s.command[9] & 0x3F);
++
++	if (s.command[9] & 0x40)
++		s.mask = 0;
++
++	refreshPalettes();
++}
++
++void onCommand() {
++	switch (s.command[0] >> 3) {
++	case PAL01: palnn(0, 1); break;
++	case PAL23: palnn(2, 3); break;
++	case PAL03: palnn(0, 3); break;
++	case PAL12: palnn(1, 2); break;
++	case ATTR_BLK: attrBlk(); break;
++	case ATTR_LIN: attrLin(); break;
++	case ATTR_DIV: attrDiv(); break;
++	case ATTR_CHR: attrChr(); break;
++	case PAL_SET: palSet(); break;
++	case ATTR_SET: attrSet(); break;
++	case MASK_EN: s.mask = s.command[1] & 3; break;
++	case ICON_EN:
++		/* bit 2 turns SGB commands off */
++		s.disableCommands = s.command[1] & 4;
++		break;
++	case MLT_REQ:
++		/* how many controllers the game wants: 1, 2 or 4 (mask 0, 1, 3).
++		 * Games ask for 2 and check that the joypad's ID changes: that is
++		 * how they find out they run on a Super Game Boy. */
++		s.joypadMask = s.command[1] & 3;
++		s.joypadIndex += s.joypadMask == 2;
++		s.joypadIndex &= s.joypadMask;
++		break;
++	case PAL_TRN:
++	case ATTR_TRN:
++	case PCT_TRN:
++		s.pending = s.command[0] >> 3;
++		s.pendingCount = 3;
++		break;
++	case CHR_TRN:
++		s.pending = CHR_TRN | ((s.command[1] & 1) ? HIGH : 0);
++		s.pendingCount = 3;
++		break;
++	/* Not done: SOUND / SOU_TRN (SNES sound chip), DATA_SND / DATA_TRN /
++	 * JUMP (SNES code: only bug-fix hooks in practice), ATRC_EN, TEST_EN,
++	 * OBJ_TRN, PAL_PRI (stubs or SNES-menu things on a real SGB) */
++	default: break;
++	}
++}
++
++/* The screen, read back as Game Boy tile data (2 bits per pixel, 256 tiles of
++ * 16 bytes, 20 tiles per row): how the SNES receives *_TRN data */
++void onTransfer(unsigned char const *frame) {
++	unsigned char vram[4096];
++
++	for (unsigned i = 0; i < 256; i++) {
++		unsigned const y = (i / 20);
++		unsigned const x = (i % 20);
++		unsigned char const *src = frame + y * 8 * 160 + x * 8;
++		unsigned char *dst = vram + 16 * i;
++
++		for (unsigned j = 0; j < 8; j++) {
++			unsigned char a = 0;
++			unsigned char b = 0;
++			for (unsigned k = 0; k < 8; k++) {
++				a |= (src[k] & 1) << (7 - k);
++				b |= ((src[k] >> 1) & 1) << (7 - k);
++			}
++
++			*dst++ = a;
++			*dst++ = b;
++			src += 160;
++		}
++	}
++
++	switch (s.pending) {
++	case PAL_TRN:
++		for (unsigned i = 0; i < 2048; i++)
++			s.systemColors[i] = vram[i * 2] | vram[i * 2 + 1] << 8;
++		break;
++	case CHR_TRN | HIGH:
++	case CHR_TRN:
++		std::memcpy((s.pending & HIGH) ? &s.tiles[4096] : &s.tiles[0], vram, 4096);
++		break;
++	case PCT_TRN:
++		for (unsigned i = 0; i < 32 * 32; i++)
++			s.tilemap[i] = vram[i * 2] | vram[i * 2 + 1] << 8;
++		for (unsigned i = 0; i < 16 * 4; i++)
++			s.tileColors[i] = vram[0x800 + i * 2] | vram[0x800 + i * 2 + 1] << 8;
++		/* The old border fades out, the new one fades in (~2.4 s) */
++		s.borderFade = 143;
++		if (!s.hasBorder) {
++			s.hasBorder = true;
++			s.borderSerial++;
++		}
++		break;
++	case ATTR_TRN:
++		std::memcpy(s.systemAttributes, vram, sizeof s.systemAttributes);
++		break;
++	}
++
++	s.pending = 0xFF;
++}
++
++}
++
++void sgb_start(const unsigned char *rom, uint16_t *buf, std::ptrdiff_t pitch) {
++	if (rom != header)
++		std::memcpy(header, rom, sizeof header);
++	rom = header;
++	std::memset(&s, 0, sizeof s);
++	s.transfer = 0xFF;
++	s.pending = 0xFF;
++	s.videoBuf = buf;
++	s.pitch = pitch;
++
++	/* Without a boot ROM: what the SGB's boot ROM and BIOS would decide from
++	 * the header it sends (gambatte-core handleTransfer, command 0xF1) */
++	s.disableCommands = !(rom[0x146] == 0x03 && rom[0x14B] == 0x33);
++
++	/* The palette a Super Game Boy starts with (gambatte-core initstate.cpp:
++	 * its BIOS picks a different one for a few games) */
++	unsigned short pal[4] = { 0x67BF, 0x265B, 0x10B5, 0x2866 };
++	char title[17];
++	std::memcpy(title, rom + 0x134, 16);
++	title[16] = 0;
++	if (!std::strcmp(title, "SUPERMARIOLAND3")) {
++		pal[0] = 0x637B; pal[1] = 0x3AD9; pal[2] = 0x0956; pal[3] = 0x0000;
++	} else if (!std::strcmp(title, "KIRBY'S PINBALL")) {
++		pal[0] = 0x7F1F; pal[1] = 0x2A7D; pal[2] = 0x30F3; pal[3] = 0x4CE7;
++	} else if (!std::strcmp(title, "YOSSY NO COOKIE") || !std::strcmp(title, "YOSHI'S COOKIE")) {
++		pal[0] = 0x6B57; pal[1] = 0x6E1B; pal[2] = 0x5010; pal[3] = 0x0007;
++	} else if (!std::strcmp(title, "METROID2")) {
++		pal[0] = 0x0F96; pal[1] = 0x2C97; pal[2] = 0x0045; pal[3] = 0x3200;
++	}
++	s.colors[0] = pal[0];
++	for (int i = 0; i < 16; i += 4) {
++		s.colors[i + 1] = pal[1];
++		s.colors[i + 2] = pal[2];
++		s.colors[i + 3] = pal[3];
++	}
++	refreshPalettes();
++	buildBorderIdx();
++	sgb_on = true;
++}
++
++void sgb_reset() {
++	if (sgb_on)
++		sgb_start(header, s.videoBuf, s.pitch);
++}
++
++void sgb_stop() {
++	sgb_on = false;
++}
++
++void sgb_on_joypad(unsigned newJoypad) {
++	/* Called from Memory::updateInput (every joypad write and read), so only
++	 * act when P14/P15 changed since last time */
++	unsigned const oldJoypad = s.lastJoypad;
++	if (!((oldJoypad ^ newJoypad) & 0x30))
++		return;
++	s.lastJoypad = newJoypad & 0x30;
++
++	/* the next controller is selected when P15 goes from low to high */
++	if ((oldJoypad & 0x20) == 0 && (newJoypad & 0x20) != 0)
++		s.joypadIndex = (s.joypadIndex + 1) & s.joypadMask;
++
++	if (s.disableCommands)
++		return;
++
++	// 0x00 in the joypad holds the packet transfer in a reset state
++	if ((newJoypad & 0x30) == 0) {
++		std::memset(s.packet, 0, sizeof s.packet);
++		s.transfer = 0xFF;
++		return;
++	}
++
++	// commands are only "committed" with a 0x30 write after them
++	if ((newJoypad & 0x30) != 0x30)
++		return;
++
++	// 0x00 -> 0x30 begins a packet transfer
++	if (s.transfer == 0xFF && (oldJoypad & 0x30) == 0) {
++		s.transfer = 0;
++		return;
++	}
++
++	if (s.transfer == 0xFF)
++		return;
++
++	if (s.transfer < 128) {
++		// 0x10 -> 0x30 writes a 1 bit, 0x20 -> 0x30 writes a 0 bit
++		s.packet[s.transfer >> 3] |= ((oldJoypad & 0x30) == 0x10) << (s.transfer & 7);
++		s.transfer++;
++		return;
++	}
++
++	// the 129th bit (a 0) ends the packet
++	s.transfer = 0xFF;
++	std::memcpy(s.command + s.commandIndex * sizeof s.packet, s.packet, sizeof s.packet);
++
++	unsigned commandLength = s.command[0] & 7;
++	if (commandLength == 0)
++		commandLength = 1;
++
++	if (++s.commandIndex == commandLength) {
++		onCommand();
++		s.commandIndex = 0;
++	}
++
++	if ((s.command[0] >> 3) >= 0x1E)
++		s.commandIndex = 0;
++}
++
++unsigned sgb_joypad_index() {
++	return s.joypadIndex;
++}
++
++void sgb_update_screen(bool blanklcd) {
++	unsigned char frame[160 * 144];
++	uint16_t *const vb = s.videoBuf;
++	unsigned long long const t0 = gambatte_prof_clock ? gambatte_prof_clock() : 0;
++	if (!vb)
++		return;
++
++	/* The core drew the frame with its default grey palette (RGB565 0xFFFF,
++	 * 0xAD55, 0x52AA, 0x0000): blue's top 2 bits give the shade back */
++	for (unsigned y = 0; y < 144; y++) {
++		uint16_t const *line = vb + y * s.pitch;
++		for (unsigned x = 0; x < 160; x++)
++			frame[y * 160 + x] = 3 - ((line[x] & 0x1F) >> 3);
++	}
++
++	if (s.pending != 0xFF && --s.pendingCount == 0)
++		onTransfer(frame);
++
++	/* MASK_EN 1: keep showing the last frame (games hide screen changes) */
++	if (!s.mask && !blanklcd)
++		std::memcpy(s.frameBuf, frame, sizeof frame);
++
++	switch (s.mask) {
++	case 0:
++	case 1:
++		for (unsigned y = 0; y < 144; y++) {
++			uint16_t *line = vb + y * s.pitch;
++			unsigned char const *shade = s.frameBuf + y * 160;
++			unsigned char const *attr = s.attributes + (y / 8) * 20;
++			for (unsigned x = 0; x < 160; x++)
++				line[x] = s.palette[(attr[x >> 3] & 3) * 4 + shade[x]];
++		}
++		break;
++	case 2: /* black */
++	case 3: /* colour 0 */
++	{
++		uint16_t const c = s.mask == 2 ? 0 : s.palette[0];
++		for (unsigned y = 0; y < 144; y++)
++			for (unsigned x = 0; x < 160; x++)
++				vb[y * s.pitch + x] = c;
++		break;
++	}
++	}
++
++	if (s.borderFade) {
++		/* halfway through the fade (black), the new border goes in */
++		if (--s.borderFade == 72) {
++			std::memcpy(s.systemTiles,      s.tiles,      sizeof s.tiles);
++			std::memcpy(s.systemTilemap,    s.tilemap,    sizeof s.tilemap);
++			std::memcpy(s.systemTileColors, s.tileColors, sizeof s.tileColors);
++			buildBorderIdx();
++		}
++		s.borderSerial++;
++	}
++	if (gambatte_prof_clock)
++		gambatte_prof_sgb_ticks += gambatte_prof_clock() - t0;
++}
++
++}
++
++using namespace gambatte;
++
++extern "C" bool gambatte_sgb_active(void) {
++	return sgb_on;
++}
++
++extern "C" unsigned gambatte_sgb_border_serial(void) {
++	return s.borderSerial;
++}
++
++extern "C" bool gambatte_sgb_border(uint16_t *buf, unsigned pitch) {
++	uint16_t lut[16 * 4];
++	unsigned const fade = s.borderFade;
++	for (unsigned i = 0; i < 16 * 4; i++) {
++		if (fade == 0)
++			lut[i] = toRgb565(s.systemTileColors[i]);
++		else if (fade > 78)
++			lut[i] = toRgb565(s.systemTileColors[i], (142 - fade) / 2);
++		else if (fade < 64)
++			lut[i] = toRgb565(s.systemTileColors[i], fade / 2);
++		else
++			lut[i] = 0;
++	}
++	/* index 0: transparent, colour 0 shows through */
++	lut[0] = s.palette[0];
++
++	for (unsigned y = 0; y < 224; y++) {
++		unsigned char const *idx = s.borderIdx + y * 256;
++		uint16_t *out = buf + y * pitch;
++		bool const gbRow = y >= 40 && y < 184;
++		for (unsigned x = 0; x < 256; x++) {
++			if (gbRow && x == 48)
++				x = 208; /* the Game Boy's picture goes here */
++			out[x] = lut[idx[x]];
++		}
++	}
++	return s.hasBorder;
++}
+diff --git a/libgambatte/src/mem/sgb.h b/libgambatte/src/mem/sgb.h
+new file mode 100644
+index 0000000..cc06035
+--- /dev/null
++++ b/libgambatte/src/mem/sgb.h
+@@ -0,0 +1,56 @@
++/* Super Game Boy (VCkit).
++ *
++ * Ported from pokemon-speedrunning/gambatte-core (libgambatte/src/mem/sgb.cpp,
++ * GPLv2, the Gambatte that BizHawk uses), which is a high-level version of
++ * what the SNES side of a Super Game Boy does with the packets a game sends.
++ * Changes for VCkit:
++ *  - No SGB boot ROM. On a real SGB the boot ROM first sends the cartridge
++ *    header to the SNES (command 0xF1); the SNES only listens to a game whose
++ *    header says it supports the SGB (0x146 = 0x03, 0x14B = 0x33). Here
++ *    sgb_start() reads those two bytes from the ROM instead.
++ *  - Pixels are RGB565 (this Gambatte's 3DS build), not RGB32.
++ *  - No SGB sound (SOUND / SOU_TRN): that needs the SNES sound chip (SPC700)
++ *    emulated, too slow on an old 3DS, and only a few games use it.
++ *  - The border is drawn by the host (the runner) on the GPU, behind the game,
++ *    so the core only hands it over when it changes (gambatte_sgb_border).
++ *  - Not in save states yet.
++ */
++#ifndef GAMBATTE_SGB_H
++#define GAMBATTE_SGB_H
++
++#include <cstddef>
++#include <stdint.h>
++
++namespace gambatte {
++
++/* true while the loaded game runs as a Super Game Boy game */
++extern bool sgb_on;
++
++/* rom: the cartridge (for the header check). buf/pitch: the core's picture */
++void sgb_start(const unsigned char *rom, uint16_t *buf, std::ptrdiff_t pitch);
++/* The console was reset: the SNES side starts over too */
++void sgb_reset();
++void sgb_stop();
++
++/* From Memory::updateInput: the joypad register (0xFF00) after a write or read */
++void sgb_on_joypad(unsigned joypad);
++/* Which controller the game sees (MLT_REQ multiplayer; 0 = the first) */
++unsigned sgb_joypad_index();
++/* From retro_run, once a frame is finished: colour it in place */
++void sgb_update_screen(bool blanklcd);
++
++}
++
++/* For the host (C). */
++extern "C" {
++/* true if the loaded game runs as a Super Game Boy game */
++bool gambatte_sgb_active(void);
++/* Changes whenever the border picture changes (new border, fade, colour 0) */
++unsigned gambatte_sgb_border_serial(void);
++/* Draws the 256x224 border into buf (RGB565, pitch in pixels). The Game Boy
++ * area (48,40 to 208,184) is left as it is. Returns false while the game
++ * hasn't sent a border. */
++bool gambatte_sgb_border(uint16_t *buf, unsigned pitch);
++}
++
++#endif

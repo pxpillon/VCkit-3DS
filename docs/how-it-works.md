@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.5)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.6)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -652,6 +652,38 @@ inside stays MIT.
   crashing: linking the object files directly instead of the archive, `-flto-partition=one`, no partial training,
   `-fno-profile-values`, `-fno-ipa-profile`, `-fno-ipa-cp -fno-ipa-sra`. An older GCC can't read GCC 16's
   profile files, so working around it would need a new recording.
+- **Super Game Boy (0.2.6).** `runner/core-patches/sgb.patch` adds `libgambatte/src/mem/sgb.cpp`, ported
+  from gambatte-core (BizHawk's Gambatte, GPLv2; see research.md). How the SGB works: the game sends 16-byte
+  packets by toggling two bits of the joypad register (0xFF00 P14/P15); the SNES colours the Game Boy's 4
+  shades with one of 4 palettes per 8x8 cell (the "attribute map", 20x18 cells, colour 0 shared by all), and
+  bigger data (512 palettes, attribute files, border tiles and map) is sent by showing it on screen as tile
+  data, which the SNES reads a few frames later.
+  - Which games: `auto` (the runner's setting): a game whose header says SGB (0x146 = 0x03, 0x14B = 0x33)
+    and has no GBC mode runs as SGB (e.g. Pokémon Red/Blue, Donkey Kong '94, Kirby's Dream Land 2). Games
+    with a GBC mode too (e.g. Pokémon Yellow) keep their GBC colours; `all` would run them as SGB too.
+  - In the core: the frame is drawn with Gambatte's default grey palette, then `sgb_update_screen` (called from
+    `retro_run` once the frame is done) reads each pixel's shade back from it and writes the SGB colour.
+    The joypad hook sits in `Memory::updateInput` (every joypad write and read), which also gives the
+    controller number for multiplayer (`MLT_REQ`: games ask for 2 controllers and watch the number change, which
+    is how they detect an SGB). The SGB's start-up CPU registers are set in `setInitState`. No boot ROM: the
+    header check it would do is done when the game loads. Not done: SGB sound, the SGB's built-in borders and
+    menu palettes (Nintendo's data), save states.
+  - **Keeping the speed profile (PGO):** GCC matches the recorded profile per function, by its start line and
+    the shape of its code. A changed function just loses its profile (`-Wno-error=coverage-mismatch` now makes
+    that a warning instead of a build error), but a moved line would make every function below it lose it too.
+    So the hooks in `gambatte-memory.cpp` and `libretro.cpp` are written onto existing lines, and new code is in
+    its own file or at the end of `libretro.cpp`. First try put the frame hook in `Memory::event` (the hot
+    interrupt loop) and lost its profile; it moved to `retro_run`. Functions without profile now: `updateInput`,
+    `retro_run` (a few calls a frame), and start-up code.
+  - **Border (runner):** borders are their own option, on by default; **X while paused** switches them, kept in
+    `sdmc:/3ds/vckit/<TitleID>/border.txt`. Once the game has sent a border, the picture becomes 256x224 (the
+    SNES picture) with the Game Boy's 160x144 at (48,40); before that, and in SGB games without a border, the
+    usual full-size picture. The border is its own texture, drawn behind the game; the core only redraws it when
+    it changes (new border, its ~2.4 s fade, or colour 0, which shows through it): colour indexes are worked out
+    once per new border, then only the palette is applied. Scaling: fit to height = 1.07x (274x240); sharp bilinear
+    pre-scales 2x instead of 3x (3x would need a 768x672 texture; 512x448 fits the 512x512 one); integer = 1x.
+  - **Log:** "Super Game Boy game: ..." at start, "SGB: the game sent its border", and once a second
+    "Super Game Boy per frame: colouring X ms, border to the GPU Y ms".
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:
@@ -672,7 +704,7 @@ inside stays MIT.
   RetroArch test builds carry over; tablet sync stays the same. Written about every 10 seconds if the
   save changed, and on quit; always to a temporary file first, then renamed.
 - **Stack:** 256 KB (`__stacksize__`); the default 32 KB is tight for the menu's drawing.
-- Not yet: Super Game Boy (next), overlay images, aspect ratio choices, button combos, the FPS
+- Not yet: SGB sound, overlay images, aspect ratio choices, button combos, the FPS
   counter is always on in test builds.
 
 ## Building everything

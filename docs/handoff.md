@@ -2,8 +2,8 @@
 
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
-Branch: `claude/vigilant-dijkstra-keo4j9` (always push there). App 0.7.3+14, VCkit Link 0.2.2,
-GB runner 0.2.5.
+Branch: `claude/dreamy-ritchie-nji41j` (has all of `claude/vigilant-dijkstra-keo4j9` plus SGB). App 0.7.3+14, VCkit Link 0.2.2,
+GB runner 0.2.6 (Super Game Boy, not yet tested on hardware).
 
 ## Who and how
 
@@ -31,10 +31,11 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
 - SNES: currently Snes9x 3DS (matbo87 fork) as its own app, not in our runner (see "SNES" below).
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
-**Super Game Boy (later):** she cares about the **colours** (per-screen palettes like Pokémon Red/Blue).
-**Borders are a separate thing**: their own option, **on by default**. Plan so far: port GameYob's SGB
-code (MIT, `platform/common/sgb.cpp`, github.com/Drenn1/GameYob) onto Gambatte; Gambatte needs a change
-so the game detects an SGB (MLT_REQ / joypad) and gives out raw shade indexes. Not researched in detail.
+**Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen
+palettes like Pokémon Red/Blue). **Borders are a separate thing**: their own option, **on by default**
+(X while paused). Ported from gambatte-core's SGB (BizHawk's Gambatte, GPLv2), not GameYob: see
+how-it-works.md section 8 "Super Game Boy" and research.md. No SGB sound. Only SGB games *without* a GBC
+mode run as SGB (`gambatte_sgb` = `auto` in main.c); ask Roxy if she wants `all`.
 
 ## Game Boy runner (`runner/`), current state
 
@@ -71,7 +72,7 @@ Build (`runner/build.sh`):
 - If Gambatte or the patches change, the profile no longer matches (GCC warns about a mismatch). Then
   make a new recording: `CORE_PGO=record` build, she plays and quits with START+SELECT, sends
   `sdmc:/3ds/vckit/pgo-profile.bin`, and it goes into `runner/pgo/`.
-- Version comes from `VERSION` in build.sh (CIA micro version max 15). Next is 0.2.6.
+- Version comes from `VERSION` in build.sh (CIA micro version max 15). Next is 0.2.7.
 - Release steps: build, copy `out/vckit-gb-runner-test.cia` (+ `build/vckit-runner.elf`) to `runner/builds/`,
   commit, push, check the raw download is byte-identical, make a QR to
   `https://raw.githubusercontent.com/pxpillon/VCkit-3DS/<commit sha>/runner/builds/vckit-gb-runner-test.cia`
@@ -81,7 +82,9 @@ Still to do for GB:
 - The real VCkit menu (replace the dummy pause screen): shared design in `docs/menu-design.md` and
   `docs/menu-settings.md` (aspect ratio, scaling, filter, overlays, combos, per-game settings).
 - GB/GBC builds from the Android app (like SNES): proper per-game CIAs instead of the test build.
-- Super Game Boy colours, then borders as a separate option (on by default).
+- Super Game Boy: test 0.2.6 on hardware (Pokémon Red/Blue: colours per screen, border, ~2.4 s fade,
+  log line "Super Game Boy per frame"). Check Kirby's FPS didn't drop (a few core functions lost
+  their PGO profile; if it did, record a new profile).
 - Saves are in RetroArch's format and folder (`<rom>.srm`), so tablet sync finds them.
 
 ## SNES
@@ -100,8 +103,9 @@ it may later move into a runner like GB. Research first whether Snes9x's 3DS-spe
 
 ## Build setup (scratchpad tools are gone in a new container; rebuild them)
 
-- 3DS: Docker `devkitpro/devkitarm` (start `dockerd` if it's not running). bannertool built from source,
-  makerom linux_x86_64 from 3DSGuy/Project_CTR releases. Then
+- 3DS: Docker `devkitpro/devkitarm` (start `dockerd` if it's not running). bannertool built from source
+  (carstene1ns/3ds-bannertool, cmake), makerom built from source (3DSGuy/Project_CTR: `make -C makerom deps`
+  then `make -C makerom`). Downloading prebuilt binaries got blocked by the session's safety check. Then
   `MAKEROM=... BANNERTOOL=... runner/build.sh`.
 - `companion/build.sh` (VCkit Link) needs `BANNERTOOL=` and `MAKEROM=`; copies the CIA into
   `app/assets/companion/`.

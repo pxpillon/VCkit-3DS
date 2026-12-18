@@ -43,9 +43,11 @@ if [ ! -d "$WORK/gb" ]; then
 fi
 # Back to the pinned source, then VCkit's patches (runner/core-patches/):
 # mbc7.patch adds the MBC7 tilt cartridge (Kirby Tilt 'n' Tumble)
+# sgb.patch adds the Super Game Boy (colours, borders; ported from gambatte-core)
 git -C "$WORK/gb" reset -q --hard
 rm -f "$WORK/gb/libgambatte/src/mem/mbc7.h"
 rm -f "$WORK/gb/libgambatte/libretro/blipper_filter_bank16.h"
+rm -f "$WORK/gb/libgambatte/src/mem/sgb.cpp" "$WORK/gb/libgambatte/src/mem/sgb.h"
 for p in "$HERE"/core-patches/*.patch; do git -C "$WORK/gb" apply "$p"; done
 sed -i "s/-O[0-9s] -DNDEBUG/-$CORE_OPT -DNDEBUG/" "$WORK/gb/Makefile.libretro"
 if [ "$CORE_LTO" = 1 ]; then
@@ -60,7 +62,10 @@ PGO_FLAGS=""
 case "$CORE_PGO" in
   off) ;;
   record) PGO_FLAGS="-fprofile-generate -fprofile-info-section=gcov_info -fprofile-update=single" ;;
-  use) PGO_FLAGS="${PGO_USE_FLAGS:--fprofile-use -fprofile-partial-training -Wno-missing-profile}"
+  # -Wno-error=coverage-mismatch (0.2.6, SGB): a function changed since the
+  # recording just gets no profile (GCC warns and compiles it normally);
+  # the rest of the file keeps it, as long as no line above it moved.
+  use) PGO_FLAGS="${PGO_USE_FLAGS:--fprofile-use -fprofile-partial-training -Wno-missing-profile -Wno-error=coverage-mismatch}"
        [ -f "$HERE/pgo/pgo-profile.bin" ] || { echo "no runner/pgo/pgo-profile.bin"; exit 1; } ;;
   *) echo "CORE_PGO must be off, record or use"; exit 1 ;;
 esac

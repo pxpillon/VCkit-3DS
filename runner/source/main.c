@@ -60,6 +60,56 @@ static unsigned game_w = 160, game_h = 144;
       GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB565) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) | \
       GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
 
+/* ---------- Super Game Boy (0.2.6) ---------- */
+/* The core (runner/core-patches/sgb.patch) colours the picture itself and
+ * keeps the border the game sent. The border is drawn here on the GPU,
+ * behind the game: a 256x224 picture with the Game Boy's 160x144 at (48,40),
+ * as on a TV. It only goes to the GPU when it changes (a new border, its fade,
+ * or colour 0, which shows through it). Borders are their own option, on by
+ * default (Roxy); X while paused switches them, kept per game (border.txt).
+ * The picture switches to the border layout once the game has sent one, so
+ * SGB games without their own border keep the full-size picture. */
+extern bool gambatte_sgb_active(void);
+extern unsigned gambatte_sgb_border_serial(void);
+extern bool gambatte_sgb_border(uint16_t *buf, unsigned pitch);
+#define SGB_W 256
+#define SGB_H 224
+#define SGB_GB_X 48
+#define SGB_GB_Y 40
+static bool sgb_game;            /* the game runs as a Super Game Boy game */
+static bool border_opt = true;   /* the setting */
+static bool border_ready;        /* the game has sent a border */
+static unsigned border_serial = ~0u;
+static C3D_Tex border_tex;
+static u16 *border_linear;
+static Tex3DS_SubTexture border_sub = { SGB_W, SGB_H, 0.0f, 1.0f, SGB_W / 256.0f, 1.0f - SGB_H / 256.0f };
+static u64 border_ticks_sec;     /* time spent on the border this second */
+
+static bool border_shown(void) { return sgb_game && border_opt && border_ready; }
+
+/* Once a frame, after the core ran */
+static void border_update(void)
+{
+   unsigned s;
+   u64 t0;
+   if (!sgb_game || !border_opt || !border_linear)
+      return;
+   s = gambatte_sgb_border_serial();
+   if (s == border_serial)
+      return;
+   border_serial = s;
+   t0 = svcGetSystemTick();
+   if (gambatte_sgb_border(border_linear, 256) && !border_ready)
+   {
+      border_ready = true;
+      dlog("SGB: the game sent its border");
+   }
+   GSPGPU_FlushDataCache(border_linear, 256 * 256 * 2);
+   C3D_SyncDisplayTransfer((u32*)border_linear, GX_BUFFER_DIM(256, 256),
+         (u32*)border_tex.data, GX_BUFFER_DIM(256, 256), TEX_FLAGS);
+   border_ticks_sec += svcGetSystemTick() - t0;
+}
+
 /* Which screen holds the game, and the slide between them.
  * slide: 0 = fully on top, 1 = fully on the bottom. */
 static int   game_on_bottom;
@@ -105,6 +155,7 @@ static s16    last_l, last_r;
  * to see what moving sound work to the second CPU core could save. */
 extern unsigned long long (*gambatte_prof_clock)(void);
 extern unsigned long long gambatte_prof_synth_ticks, gambatte_prof_resample_ticks;
+extern unsigned long long gambatte_prof_sgb_ticks; /* sgb.patch: colouring the frame */
 extern int gambatte_prof_doublespeed;
 static unsigned long long prof_clock(void) { return svcGetSystemTick(); }
 static int prof_ds_frames;
@@ -284,6 +335,8 @@ static const char *core_option(const char *key)
    if (!strcmp(key, "gambatte_audio_resampler"))     return opt_resampler;
    if (!strcmp(key, "gambatte_gb_hwmode"))           return "Auto";
    if (!strcmp(key, "gambatte_gb_bootloader"))       return "disabled";
+   /* VCkit's own (sgb.patch): SGB for SGB games without a GBC mode */
+   if (!strcmp(key, "gambatte_sgb"))                 return "auto";
    return NULL;
 }
 
@@ -1062,6 +1115,9 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
          double calls = gambatte_prof_lcd_calls / f;
          dlog("emulator split per frame: whole frame %.2f ms = emulator %.2f [CPU+memory+picture chip %.2f (picture chip called %.0f times), synthesis %.2f] + resampler %.2f + picture hand-off %.2f + rest %.2f",
                run, emu, emu - syn, calls, syn, rs, up, run - emu - rs - up);
+         if (sgb_game)
+            dlog("Super Game Boy per frame: colouring %.2f ms (part of \"rest\"), border to the GPU %.2f ms",
+                  gambatte_prof_sgb_ticks / ms / f, border_ticks_sec / ms / f);
       }
       if (++prof_ra_seconds >= 10)
       {
@@ -1095,6 +1151,8 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
       gambatte_prof_lcd_calls = 0;
       prof_run_ticks = 0;
       upload_ticks_sec = 0;
+      gambatte_prof_sgb_ticks = 0;
+      border_ticks_sec = 0;
       gambatte_prof_synth_ticks = gambatte_prof_resample_ticks = 0;
       snd_wait_ticks = 0;
       prof_ds_frames = 0;
@@ -1119,6 +1177,7 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
 static C2D_TextBuf static_buf;
 static C2D_Text txt_top_hint, txt_top_hint2, txt_bot_hint, txt_bot_hint2;
 static C2D_Text txt_paused, txt_paused2, txt_paused3, txt_paused4, txt_res_cc, txt_res_sinc;
+static C2D_Text txt_border_on, txt_border_off;
 
 static void text_once(C2D_Text *t, const char *s)
 {
@@ -1158,13 +1217,19 @@ static int filter_prescale(void)
 {
    if (!pre_target)
       return 0;
-   return filter_mode == FILTER_SHARP3 ? 3 : 0;
+   if (filter_mode != FILTER_SHARP3)
+      return 0;
+   /* With the SGB border the picture is 256x224: 3x would need 768x672,
+    * past the 512x512 texture, so 2x (mGBA's "pixelated" step) */
+   return border_shown() ? 2 : 3;
 }
 
 static void filter_apply(void)
 {
    GPU_TEXTURE_FILTER_PARAM f = filter_mode == FILTER_BILINEAR ? GPU_LINEAR : GPU_NEAREST;
    C3D_TexSetFilter(&game_tex, f, f);
+   if (border_tex.data)
+      C3D_TexSetFilter(&border_tex, f, f);
 }
 
 static void filter_init(void)
@@ -1214,54 +1279,71 @@ static void filter_step(int dir)
    filter_shown_at = osGetTime();
 }
 
-/* Once a frame, before the screens: the game, scaled up by a whole number
+/* The whole picture: the game alone, or (SGB) the border with the game in it */
+static unsigned pic_w(void) { return border_shown() ? SGB_W : game_w; }
+static unsigned pic_h(void) { return border_shown() ? SGB_H : game_h; }
+
+/* The whole picture with its top left at x,y, s times its size */
+static void draw_picture(float x, float y, float s)
+{
+   C2D_Image img = { &game_tex, &game_sub };
+   if (border_shown())
+   {
+      C2D_Image b = { &border_tex, &border_sub };
+      C2D_DrawImageAt(b, x, y, 0.5f, NULL, s, s);
+      x += SGB_GB_X * s;
+      y += SGB_GB_Y * s;
+   }
+   C2D_DrawImageAt(img, x, y, 0.5f, NULL, s, s);
+}
+
+/* Once a frame, before the screens: the picture, scaled up by a whole number
  * with sharp pixels, into pre_tex (sharp bilinear modes only) */
 static void prescale_draw(void)
 {
    int k = filter_prescale();
-   C2D_Image img = { &game_tex, &game_sub };
    if (!k)
       return;
    C2D_TargetClear(pre_target, C2D_Color32(0, 0, 0, 255));
    C2D_SceneBegin(pre_target);
-   C2D_DrawImageAt(img, 0.0f, 0.0f, 0.5f, NULL, (float)k, (float)k);
+   draw_picture(0.0f, 0.0f, (float)k);
 }
 
 static void game_size(float *w, float *h)
 {
-   float s = (float)SCR_H / game_h;
+   float s = (float)SCR_H / pic_h();
    if (filter_mode == FILTER_INTEGER)
       s = (float)(int)s < 1.0f ? 1.0f : (float)(int)s;
-   *w = game_w * s;
-   *h = game_h * s;
+   *w = pic_w() * s;
+   *h = pic_h() * s;
 }
 
 /* The game on a screen, @offset pixels below that screen's top edge */
 static void draw_game(int screen_w, float offset)
 {
-   C2D_Image img = { &game_tex, &game_sub };
+   C2D_Image img;
    Tex3DS_SubTexture pre_sub;
-   float w, h, src_w = game_w, src_h = game_h;
+   float w, h, pw = pic_w(), ph = pic_h();
    int k = filter_prescale();
    game_size(&w, &h);
    if (offset <= -SCR_H || offset >= SCR_H)
       return;
-   if (k)
+   if (!k)
    {
-      /* Same layout as game_sub (TheXTech uses it for its render targets) */
-      pre_sub.width  = game_w * k;
-      pre_sub.height = game_h * k;
-      pre_sub.left   = 0.0f;
-      pre_sub.top    = 1.0f;
-      pre_sub.right  = game_w * k / 512.0f;
-      pre_sub.bottom = 1.0f - game_h * k / 512.0f;
-      img.tex    = &pre_tex;
-      img.subtex = &pre_sub;
-      src_w *= k;
-      src_h *= k;
+      draw_picture((screen_w - w) / 2.0f, (SCR_H - h) / 2.0f + offset, w / pw);
+      return;
    }
+   /* Same layout as game_sub (TheXTech uses it for its render targets) */
+   pre_sub.width  = pw * k;
+   pre_sub.height = ph * k;
+   pre_sub.left   = 0.0f;
+   pre_sub.top    = 1.0f;
+   pre_sub.right  = pw * k / 512.0f;
+   pre_sub.bottom = 1.0f - ph * k / 512.0f;
+   img.tex    = &pre_tex;
+   img.subtex = &pre_sub;
    C2D_DrawImageAt(img, (screen_w - w) / 2.0f, (SCR_H - h) / 2.0f + offset, 0.5f,
-         NULL, w / src_w, h / src_h);
+         NULL, w / (pw * k), h / (ph * k));
 }
 
 static void draw_centered(const C2D_Text *t, float x, float y, float size, u32 color)
@@ -1352,6 +1434,8 @@ static void draw_frame(bool paused)
       draw_centered(&txt_paused4, BOT_W / 2.0f, 200, 0.45f, dim);
       draw_centered(strcmp(opt_resampler, "cc") ? &txt_res_sinc : &txt_res_cc,
             BOT_W / 2.0f, 175, 0.45f, white);
+      if (sgb_game)
+         draw_centered(border_opt ? &txt_border_on : &txt_border_off, BOT_W / 2.0f, 30, 0.45f, white);
    }
    else
    {
@@ -1508,6 +1592,8 @@ int main(void)
    text_once(&txt_paused4,   "Debug log: sdmc:/3ds/vckit/debug.txt");
    text_once(&txt_res_cc,    "Y: sound resampler, now cc (65 kHz)");
    text_once(&txt_res_sinc,  "Y: sound resampler, now sinc (32 kHz)");
+   text_once(&txt_border_on,  "X: Super Game Boy border, now on");
+   text_once(&txt_border_off, "X: Super Game Boy border, now off");
    {
       int i;
       char line[80];
@@ -1525,6 +1611,11 @@ int main(void)
    memset(game_linear, 0, 256 * 256 * 2);
    game_sub.width = 160; game_sub.height = 144;
    game_sub.top = 1.0f; game_sub.right = 160 / 256.0f; game_sub.bottom = 1.0f - 144 / 256.0f;
+   C3D_TexInit(&border_tex, 256, 256, GPU_RGB565);
+   C3D_TexSetWrap(&border_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+   border_linear = (u16*)linearAlloc(256 * 256 * 2);
+   if (border_linear)
+      memset(border_linear, 0, 256 * 256 * 2);
 
    log_open();
    {
@@ -1607,6 +1698,21 @@ int main(void)
       fail("The emulator couldn't start this game");
       goto out;
    }
+   sgb_game = gambatte_sgb_active();
+   if (sgb_game)
+   {
+      char p[300], w[8] = "";
+      snprintf(p, sizeof(p), "%s/border.txt", game_dir);
+      if ((f = fopen(p, "r")))
+      {
+         if (fscanf(f, "%7s", w) == 1 && !strcmp(w, "off"))
+            border_opt = false;
+         fclose(f);
+      }
+      dlog("Super Game Boy game: SGB colours on, border %s", border_opt ? "on" : "off");
+   }
+   else if (rom_len > 0x14B && ((u8*)rom)[0x146] == 0x03 && ((u8*)rom)[0x14B] == 0x33)
+      dlog("made for the Super Game Boy too, but it has GBC colours: runs as GBC");
    tilt_game = rom_len > 0x147 && ((u8*)rom)[0x147] == 0x22;
    if (tilt_game)
    {
@@ -1700,6 +1806,15 @@ int main(void)
          options_changed = true; /* the core asks on its next frame */
          dlog("sound resampler: %s", opt_resampler);
       }
+      if (paused && sgb_game && (hidKeysDown() & KEY_X))
+      {
+         char p[300];
+         border_opt = !border_opt;
+         border_serial = ~0u; /* draw it again when it comes back */
+         snprintf(p, sizeof(p), "%s/border.txt", game_dir);
+         write_small_file(p, border_opt ? "on\n" : "off\n");
+         dlog("SGB border: %s", border_opt ? "on" : "off");
+      }
       if (paused && (held & KEY_START) && (held & KEY_SELECT))
       {
          quit_requested = true;
@@ -1715,6 +1830,7 @@ int main(void)
             retro_run();
             prof_run_ticks += svcGetSystemTick() - t_run;
          }
+         border_update();
          prof_ds_frames += gambatte_prof_doublespeed;
       }
       t_core = svcGetSystemTick();

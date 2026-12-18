@@ -86,6 +86,23 @@ What already exists, and how each VCkit piece is normally done.
 - VCkit now does this: GitHub Actions signs release APKs with the key from repo secrets (see signing.md).
   It's the same key the first APKs used, so updates install over them.
 
+## Super Game Boy in Gambatte (implemented 2026-12-18, runner 0.2.6)
+
+- **Already done better elsewhere:** `pokemon-speedrunning/gambatte-core` (the Gambatte BizHawk uses, GPLv2
+  like ours) has a complete SGB in `libgambatte/src/mem/sgb.cpp`: packets, PAL01-PAL12, PAL_SET/PAL_TRN,
+  ATTR_BLK/LIN/DIV/CHR/SET/TRN, MASK_EN, MLT_REQ, CHR_TRN/PCT_TRN borders with the fade, SGB sound through
+  a SNES SPC emulator. We ported that instead of GameYob's `sgb.cpp` (the earlier plan): same design, but
+  gambatte-core's is written for Gambatte already and is newer.
+- **What it needs that we don't have:** gambatte-core runs the real SGB boot ROM, which sends the
+  cartridge header to the SNES (command 0xF1); the SNES ignores games whose header lacks the SGB flag.
+  We have no boot ROM (copyrighted), so the port reads the two header bytes itself. The start-up CPU
+  registers for an SGB are from Pan Docs ("Power Up Sequence": C=0x14, E=0x00, F=0x00, H=0xC0, L=0x60).
+- **Left out:** SGB sound (needs the SPC700 + DSP emulated; costly on an o3ds, few games), the SGB's own
+  built-in borders and 32 menu palettes (Nintendo's SNES-side data), border tiles drawn over the Game Boy
+  area (rare), save states.
+- **Confirmed vs guessed:** the SGB logic was tested on PC with made-up packets (palettes, attribute
+  blocks, mask, multiplayer ID, tile/border transfers, header check). Not yet tested with a real game.
+
 ## Sources
 
 - NSUI: https://www.gamebrew.org/wiki/New_Super_Ultimate_Injector_3DS
@@ -98,3 +115,4 @@ What already exists, and how each VCkit piece is normally done.
 - Snes9x 3DS on o3ds: https://gamebrew.org/wiki/SNES9x_3DS , https://github.com/matbo87/snes9x_3ds
 - Icon cache: https://3dbrew.org/wiki/Special:MobileDiff/8040 , https://gamebrew.org/wiki/Cthulhu_3DS , https://gbatemp.net/threads/tutorial-clear-3ds-icon-cache-useful-for-universal-inject-generator-users.427993/
 - App signing: https://developer.android.com/studio/publish/app-signing , https://bitrise.io/guides/android-keystore , https://dev.to/supersuman/build-and-sign-android-apps-using-github-actions-54j
+- SGB: https://github.com/pokemon-speedrunning/gambatte-core (libgambatte/src/mem/sgb.cpp, initstate.cpp) , https://gbdev.io/pandocs/SGB_Functions.html , https://gbdev.io/pandocs/Power_Up_Sequence.html

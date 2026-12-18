@@ -21,7 +21,7 @@
 #include <math.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.2.1"
+#define RUNNER_VERSION "0.2.2"
 
 static void dlog(const char *fmt, ...); /* the debug log, below */
 #define USE_CORE1_SOUND 0
@@ -110,8 +110,15 @@ static int prof_ds_frames;
  * times GB::runFor (everything it emulates) and LCD::update (the picture
  * chip: every call into the PPU goes through it) and counts LCD::update
  * calls, because each timed call costs two clock reads (prof_clock_cost). */
-extern unsigned long long gambatte_prof_emu_ticks, gambatte_prof_lcd_ticks;
+extern unsigned long long gambatte_prof_emu_ticks;
 extern unsigned long gambatte_prof_lcd_calls;
+/* 0.2.2: the picture-chip clock (two clock reads per LCD::update call, ~2700
+ * calls a frame in Kirby) cost ~4 ms a frame, so it is gone; instead the core
+ * counts who calls LCD::update (return addresses, see time-emulator.patch) */
+extern void *gambatte_prof_lcd_ra[64];
+extern unsigned long gambatte_prof_lcd_ra_n[64];
+static int prof_ra_seconds;
+static unsigned long diag_frames_10s;
 static unsigned long long prof_run_ticks;
 static double prof_clock_cost; /* ticks per prof_clock() call */
 
@@ -987,6 +994,7 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
    last_frame.gpu   = up;
    last_frame.other = draw;
    diag.frames++;
+   diag_frames_10s++;
    if (osGetTime() - diag_t0 >= 1000)
    {
       snprintf(diag_line, sizeof(diag_line),
@@ -1008,15 +1016,42 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
             snd_wait_ticks / TICKS_PER_MS / diag.frames, prof_ds_frames, diag.frames);
       {
          double f = diag.frames, ms = TICKS_PER_MS;
-         double emu = gambatte_prof_emu_ticks / ms / f, lcd = gambatte_prof_lcd_ticks / ms / f;
+         double emu = gambatte_prof_emu_ticks / ms / f;
          double syn = gambatte_prof_synth_ticks / ms / f, rs = gambatte_prof_resample_ticks / ms / f;
          double run = prof_run_ticks / ms / f, up = upload_ticks_sec / ms / f;
          double calls = gambatte_prof_lcd_calls / f;
-         double timer = calls * 2.0 * prof_clock_cost / ms;
-         dlog("emulator split per frame: whole frame %.2f ms = emulator %.2f [CPU+memory %.2f, picture chip %.2f (%.0f calls, timers add ~%.2f), synthesis %.2f] + resampler %.2f + picture hand-off %.2f + rest %.2f",
-               run, emu, emu - lcd - syn, lcd, calls, timer, syn, rs, up, run - emu - rs - up);
+         dlog("emulator split per frame: whole frame %.2f ms = emulator %.2f [CPU+memory+picture chip %.2f (picture chip called %.0f times), synthesis %.2f] + resampler %.2f + picture hand-off %.2f + rest %.2f",
+               run, emu, emu - syn, calls, syn, rs, up, run - emu - rs - up);
       }
-      gambatte_prof_emu_ticks = gambatte_prof_lcd_ticks = 0;
+      if (++prof_ra_seconds >= 10)
+      {
+         /* the 8 busiest callers of LCD::update over these 10 seconds */
+         int k, j;
+         char line[400];
+         int len = snprintf(line, sizeof(line), "picture chip callers (address: calls per frame):");
+         unsigned long total_frames = diag_frames_10s ? diag_frames_10s : 1;
+         for (k = 0; k < 8; k++)
+         {
+            int best = -1;
+            for (j = 0; j < 64; j++)
+               if (gambatte_prof_lcd_ra[j] && gambatte_prof_lcd_ra_n[j] &&
+                     (best < 0 || gambatte_prof_lcd_ra_n[j] > gambatte_prof_lcd_ra_n[best]))
+                  best = j;
+            if (best < 0)
+               break;
+            len += snprintf(line + len, sizeof(line) - len, " %08lx: %lu", (unsigned long)gambatte_prof_lcd_ra[best],
+                  gambatte_prof_lcd_ra_n[best] / total_frames);
+            gambatte_prof_lcd_ra_n[best] = 0; /* taken; cleared below */
+            if (len >= (int)sizeof(line))
+               break;
+         }
+         dlog("%s", line);
+         memset(gambatte_prof_lcd_ra, 0, sizeof(gambatte_prof_lcd_ra));
+         memset(gambatte_prof_lcd_ra_n, 0, sizeof(gambatte_prof_lcd_ra_n));
+         prof_ra_seconds = 0;
+         diag_frames_10s = 0;
+      }
+      gambatte_prof_emu_ticks = 0;
       gambatte_prof_lcd_calls = 0;
       prof_run_ticks = 0;
       upload_ticks_sec = 0;

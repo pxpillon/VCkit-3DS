@@ -1,41 +1,43 @@
 --- a/libgambatte/src/video.cpp
 +++ b/libgambatte/src/video.cpp
-@@ -22,6 +22,13 @@
+@@ -22,6 +22,17 @@
  #include <algorithm>
  #include <string>
  
 +/* VCkit: profiling hooks, see LCD::update */
 +extern "C" {
-+extern unsigned long long (*gambatte_prof_clock)(void);
-+unsigned long long gambatte_prof_lcd_ticks = 0;
 +unsigned long gambatte_prof_lcd_calls = 0;
++/* who calls LCD::update: return address -> count, 64 slots. The host logs
++ * the busiest every 10 s; addresses map to functions with the build's .elf
++ * (arm-none-eabi-addr2line -f). A table lookup costs a few cycles, unlike a
++ * clock read (0.2.1: 0.78 us each, which slowed Kirby to ~38 FPS). */
++void *gambatte_prof_lcd_ra[64];
++unsigned long gambatte_prof_lcd_ra_n[64];
 +}
 +
  namespace gambatte
  {
  
-@@ -768,6 +775,11 @@
+@@ -768,6 +779,19 @@
     if (!(ppu_.lcdc() & 0x80))
        return;
  
-+   /* VCkit: time the picture chip (PPU drawing + LCD events) for the
-+    * host's debug log; every call into the PPU goes through here */
-+   unsigned long long vckit_t0 = gambatte_prof_clock ? gambatte_prof_clock() : 0;
++   /* VCkit: count calls into the picture chip and who made them (every
++    * call into the PPU goes through here) */
 +   gambatte_prof_lcd_calls++;
++   {
++      void *ra = __builtin_return_address(0);
++      unsigned h = ((unsigned long)ra >> 2) & 63, n;
++      for (n = 0; n < 64; n++, h = (h + 1) & 63)
++      {
++         if (gambatte_prof_lcd_ra[h] == ra) { gambatte_prof_lcd_ra_n[h]++; break; }
++         if (!gambatte_prof_lcd_ra[h]) { gambatte_prof_lcd_ra[h] = ra; gambatte_prof_lcd_ra_n[h] = 1; break; }
++      }
++   }
 +
     while (cycleCounter >= eventTimes_.nextEventTime())
     {
        ppu_.update(eventTimes_.nextEventTime());
-@@ -775,6 +787,9 @@
-    }
- 
-    ppu_.update(cycleCounter);
-+
-+   if (gambatte_prof_clock)
-+      gambatte_prof_lcd_ticks += gambatte_prof_clock() - vckit_t0;
- }
- 
- }
 --- a/libgambatte/src/gambatte.cpp
 +++ b/libgambatte/src/gambatte.cpp
 @@ -25,6 +25,12 @@

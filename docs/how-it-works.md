@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.1)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.2)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -601,6 +601,17 @@ inside stays MIT.
   synthesis] + resampler + picture hand-off + rest. Every timed call costs two clock reads, so at start the log
   measures one clock read (`timer: one clock read costs ...`) and the split line estimates how much the
   picture-chip timer itself adds (`timers add ~`).
+  Result (0.2.1 Kirby log): one clock read (`svcGetSystemTick`, a system call) costs 0.78 us, and in gameplay
+  Gambatte calls `LCD::update` ~2700 times a frame (~155 in menus), so the picture-chip timer alone added ~4 ms
+  a frame and Kirby fell to ~38 FPS. Taking that off, roughly: CPU+memory ~11 ms, picture chip ~4-6 ms,
+  synthesis 0.5 ms.
+- **Who calls the picture chip (0.2.2).** The picture-chip clock is gone (speed back to 0.2.0). Instead
+  `LCD::update` counts calls in a 64-slot table keyed by `__builtin_return_address(0)` (the code that called
+  it; a few cycles, no system call). Every 10 s the log writes `picture chip callers`: the 8 busiest addresses
+  with calls per frame. `runner/builds/vckit-gb-runner-test.elf` is the matching program file; on PC,
+  `arm-none-eabi-addr2line -f -C -e vckit-gb-runner-test.elf <address>` names the function. (Checked: the
+  compiler splits `LCD::update` into a short check plus `.part.0`, reached by a plain branch, so the return
+  address is still the real caller.)
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

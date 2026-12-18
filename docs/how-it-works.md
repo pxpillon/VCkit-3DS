@@ -282,10 +282,16 @@ between them.
   older versions (Android's rule, not ours).
 - While VCkit Wi-Fi is on, the QR code and Find my 3DS use the hotspot's address
   (`CiaServer.localIp` prefers it).
+- **Find my 3DS sends on every network** (`discover3ds`). A socket that isn't tied to one network goes
+  out only on Android's main one (home Wi-Fi or mobile data), so the 3DS on VCkit Wi-Fi never heard it.
+  Now there's one socket per tablet address, and on VCkit Wi-Fi it also asks every address .1–.254
+  directly. (0.7.2, after the first real test: the 3DS joined, but Find my 3DS didn't see it.)
+- Phones name the hotspot network differently (swlan0, ap0, wlan1...). The page lists all the
+  tablet's networks in small text, to help if it still can't connect.
 
-Not yet confirmed on real hardware:
-- **Band.** The original 3DS only does 2.4 GHz. If Android puts the hotspot on 5 GHz only, the 3DS won't
-  see it. Apps can't pick the band.
+Seen on Roxy's Tab S7 + o3ds: the network ("AndroidShare_xxxx") is WPA2 and the 3DS sees and joins it,
+so the 2.4 GHz and WPA3 worries didn't apply there. Other phones may differ:
+- **Band.** The original 3DS only does 2.4 GHz. Apps can't pick the band.
 - **WPA3.** The 3DS can't join WPA3-only networks. The page warns if Android chose that.
 - **Same name each time?** The name and password may change every time it's started. If so, the 3DS
   needs the new one each time.

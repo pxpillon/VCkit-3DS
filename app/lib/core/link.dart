@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'sender.dart';
+import 'hotspot.dart';
 
 /// Talks to VCkit Link, the companion app running on the 3DS.
 /// Discovery: UDP `VCKIT?` broadcast to port 17501; the 3DS answers `VCKIT! <http port> <api>`.
@@ -17,33 +17,67 @@ class Found3ds {
 
 /// Ask the local network for 3DSes running VCkit Link.
 Future<List<Found3ds>> discover3ds({Duration wait = const Duration(seconds: 2)}) async {
-  final sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-  sock.broadcastEnabled = true;
   final found = <String, Found3ds>{};
-  final sub = sock.listen((e) {
-    if (e != RawSocketEvent.read) return;
-    final d = sock.receive();
-    if (d == null) return;
-    final parts = utf8.decode(d.data, allowMalformed: true).trim().split(' ');
-    if (parts.length >= 2 && parts[0] == 'VCKIT!') {
-      found[d.address.address] = Found3ds(d.address.address, int.tryParse(parts[1]) ?? 17500);
+  final socks = <RawDatagramSocket>[];
+  final subs = <StreamSubscription>[];
+
+  // One socket per network the tablet is on (home Wi-Fi, VCkit Wi-Fi, ...). A socket that
+  // isn't tied to one sends only on Android's main network, which may not be the 3DS's.
+  final local = <String>{};
+  for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+    if (RegExp(r'^(rmnet|ccmni|tun|dummy|lo)').hasMatch(i.name)) continue; // mobile data, VPN
+    for (final a in i.addresses) {
+      if (!a.isLoopback) local.add(a.address);
     }
-  });
+  }
+  for (final addr in [null, ...local]) {
+    try {
+      final s = await RawDatagramSocket.bind(addr == null ? InternetAddress.anyIPv4 : InternetAddress(addr), 0);
+      s.broadcastEnabled = true;
+      socks.add(s);
+      subs.add(s.listen((e) {
+        if (e != RawSocketEvent.read) return;
+        final d = s.receive();
+        if (d == null) return;
+        final parts = utf8.decode(d.data, allowMalformed: true).trim().split(' ');
+        if (parts.length >= 2 && parts[0] == 'VCKIT!') {
+          found[d.address.address] = Found3ds(d.address.address, int.tryParse(parts[1]) ?? 17500);
+        }
+      }));
+    } catch (_) {}
+  }
+
   final msg = utf8.encode('VCKIT?');
-  final targets = {'255.255.255.255'};
-  final me = await CiaServer.localIp();
-  if (me != null) targets.add(me.replaceFirst(RegExp(r'\.\d+$'), '.255')); // most home Wi-Fi is /24
+  void send(RawDatagramSocket s, String to) {
+    try {
+      s.send(msg, InternetAddress(to), discoveryPort);
+    } catch (_) {}
+  }
+
+  final hotspot = await Hotspot.address();
   // a few tries: Wi-Fi drops broadcast packets now and then
-  for (var i = 0; i < 3; i++) {
-    for (final t in targets) {
-      try {
-        sock.send(msg, InternetAddress(t), discoveryPort);
-      } catch (_) {}
+  for (var round = 0; round < 3; round++) {
+    for (final s in socks) {
+      send(s, '255.255.255.255');
+      final me = s.address.address;
+      if (me != '0.0.0.0') send(s, me.replaceFirst(RegExp(r'\.\d+$'), '.255')); // most Wi-Fi is /24
+      // On VCkit Wi-Fi only a handful of addresses exist: ask each one directly too, in case
+      // broadcasts don't get through.
+      if (round == 0 && me == hotspot) {
+        final base = me.replaceFirst(RegExp(r'\.\d+$'), '.');
+        for (var h = 1; h < 255; h++) {
+          if ('$base$h' != me) send(s, '$base$h');
+        }
+      }
     }
     await Future.delayed(wait ~/ 3);
   }
-  await sub.cancel();
-  sock.close();
+  for (final sub in subs) {
+    await sub.cancel();
+  }
+  for (final s in socks) {
+    s.close();
+  }
   return found.values.toList();
 }
 

@@ -14,6 +14,7 @@ class _HotspotPageState extends State<HotspotPage> {
   bool busy = false;
   String? error;
   String? address;
+  List<String> all = [];
 
   @override
   void initState() {
@@ -23,8 +24,14 @@ class _HotspotPageState extends State<HotspotPage> {
   }
 
   Future<void> _refreshAddress() async {
-    final a = await Hotspot.address();
-    if (mounted) setState(() => address = a);
+    // the hotspot's address can appear a moment after it starts
+    for (var i = 0; i < 5; i++) {
+      final a = await Hotspot.address();
+      final l = await Hotspot.allAddresses();
+      if (mounted) setState(() { address = a; all = l; });
+      if (a != null || Hotspot.current == null) break;
+      await Future.delayed(const Duration(seconds: 1));
+    }
   }
 
   Future<void> _start() async {
@@ -79,6 +86,9 @@ class _HotspotPageState extends State<HotspotPage> {
                 _big('Password', h.password.isEmpty ? '(none)' : h.password),
                 Text('Security: ${h.securityText}${address == null ? '' : ' · Tablet: $address'}',
                     style: const TextStyle(color: Colors.black54)),
+                if (all.isNotEmpty)
+                  SelectableText('Tablet networks: ${all.join(', ')}',
+                      style: const TextStyle(color: Colors.black38, fontSize: 12)),
                 if (!h.threeDsCanJoin)
                   const Padding(
                     padding: EdgeInsets.only(top: 6),

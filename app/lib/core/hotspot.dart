@@ -66,14 +66,32 @@ class Hotspot {
   static Future<String?> address() async {
     if (current == null) return null;
     final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
-    // Hotspot interfaces are usually swlan0 / ap0 / softap0 / wlan1, and the tablet is x.x.x.1.
+    // Hotspot interfaces are usually named swlan0 / ap0 / softap0 / wlan1. Phones differ, so
+    // failing that, take any private-network address that isn't the normal Wi-Fi (wlan0),
+    // mobile data (rmnet, ccmni) or a VPN (tun).
+    String? guess;
     for (final i in ifaces) {
-      if (RegExp(r'^(swlan|ap|softap|wlan1)').hasMatch(i.name)) {
-        for (final a in i.addresses) {
-          if (!a.isLoopback) return a.address;
+      for (final a in i.addresses) {
+        if (a.isLoopback) continue;
+        if (RegExp(r'^(swlan|ap|softap|wlan[1-9])').hasMatch(i.name)) return a.address;
+        if (!RegExp(r'^(wlan0|rmnet|ccmni|tun|dummy|lo)').hasMatch(i.name) && _isPrivate(a.address)) {
+          guess ??= a.address;
         }
       }
     }
-    return null;
+    return guess;
+  }
+
+  static bool _isPrivate(String ip) =>
+      ip.startsWith('192.168.') || ip.startsWith('10.') || RegExp(r'^172\.(1[6-9]|2\d|3[01])\.').hasMatch(ip);
+
+  /// Every network address the tablet has, e.g. "swlan0 192.168.43.1", for the help text.
+  static Future<List<String>> allAddresses() async {
+    final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+    return [
+      for (final i in ifaces)
+        for (final a in i.addresses)
+          if (!a.isLoopback) '${i.name} ${a.address}'
+    ];
   }
 }

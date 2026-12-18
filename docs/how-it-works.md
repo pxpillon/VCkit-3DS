@@ -39,6 +39,7 @@ Three pieces:
 | `companion/` | VCkit Link source (`source/main.c`), build script and a prebuilt CIA. |
 | `proof/snes9x/` | How the emulator template is built: `build.sh` (full build), `vckit-autoboot.patch` (all our emulator changes), `inject.sh` (a per-game build on a PC, the same steps the app runs). |
 | `proof/android/` | `build-tools.sh`: cross-compiles makerom and bannertool for Android. |
+| `wsrunner/` | The WonderSwan runner: our libretro host (`source/main.c`) with Beetle Cygne linked in (section 9). |
 | `.github/workflows/android.yml` | Builds, tests and signs the APK on GitHub. |
 
 ## 1. The game CIA
@@ -727,6 +728,92 @@ inside stays MIT.
 - **Stack:** 256 KB (`__stacksize__`); the default 32 KB is tight for the menu's drawing.
 - Not yet: SGB sound, overlay images, aspect ratio choices, button combos, the FPS
   counter is always on in test builds.
+
+## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.0)
+
+Roxy's next console after Game Boy (2026-12-19): WonderSwan ran badly in RetroArch on her o3ds. The core is
+**Beetle Cygne** (libretro/beetle-wswan-libretro, Mednafen's WonderSwan, GPLv2, plain C), pinned at commit
+4b01295. Why this core and not the others: docs/research.md, "WonderSwan".
+
+- **Build:** `wsrunner/build.sh` (same tools as the GB runner). It builds the core with its own Makefile
+  (`platform=ctr`), with -O3 instead of -O2 and link-time optimisation on (the V30MZ CPU core calls the memory
+  and I/O functions in other files for every access; LTO lets GCC inline them). No core patches yet
+  (`wsrunner/core-patches/` is applied in name order once there are some). Then it links
+  `wsrunner/source/main.c` and packs the CIA.
+- **Test build:** `wsrunner/builds/vckit-ws-runner-test.cia`, unique ID 0xF7C30 (title ID 000400000F7C3000),
+  "VCkit WS Test". It plays the first `.ws` / `.wsc` / `.pc2` in `sdmc:/vckit-test/` (Game Boy files there are
+  left for the GB runner, so both can sit in the same folder).
+- **The host** (`wsrunner/source/main.c`) is a copy of the GB runner's host with the Game Boy parts taken out
+  (Super Game Boy, tilt, Gambatte's timing hooks, the resampler switch). Kept as it was: the picture path (copy,
+  GPU transfer to a 256x256 texture), the sound queue with its small speed correction, the background writer for
+  saves and the log, the debug log, swiping between screens, the vsync rule (a late frame doesn't wait a whole
+  extra refresh), the sound recorder. A copy rather than shared code, so a WonderSwan change can't break the
+  Game Boy runner; the parts can be shared again once the VCkit menu joins both.
+
+### 75 Hz on a 60 Hz screen
+
+The WonderSwan draws 3072000 / (159 x 256) = 75.47 frames a second; the 3DS screen refreshes 59.83 times.
+- RetroArch's way is the core's "60Hz mode" (on by default there): 5 frames every 4 refreshes, the fifth not
+  shown. The game then runs at 60.38 frames a second on a 59.83 Hz screen, 0.9% slow, and the sound is 0.9%
+  lower.
+- Ours: each refresh adds 75.47 / 59.83 = 1.26 frames owed, and every whole frame owed is run (usually 1,
+  every 4th refresh 2). Speed and pitch are exact; the motion looks the same as the 60Hz mode (one frame in
+  five never shows). If we fall more than 2 frames behind, the rest is dropped (the log counts it as
+  "behind"): the game slows down rather than piling up work.
+- **A frame that won't be shown isn't drawn.** The core skips drawing a frame when its frameskip is on and the
+  host says the sound is about to run out (libretro's audio buffer status callback). We say exactly that
+  before each hidden frame and never otherwise, so its frameskip only ever skips those. Checked on PC: 25
+  hidden of 100 runs gave 25 empty frames.
+- The sound is played at the core's own rate (44100 Hz), with no stretch, since the game runs at true speed.
+
+### Turning the screen (vertical games)
+
+- Some WonderSwan games are played with the console held upright. The ROM header says so (flags byte, bit 0;
+  Mednafen turns the screen from it, Beetle has that line switched off). We read it and start the game turned
+  (core option `wswan_rotate_display` = portrait), then switch the option to manual after the first frame, so
+  **SELECT** turns the screen while playing (the core's own button; the WonderSwan has no SELECT).
+- We say yes to the core's RETRO_ENVIRONMENT_SET_ROTATION, so it always hands us the plain 224x144 picture
+  and tells us when to turn it (1 = 90 degrees counter-clockwise). We turn it while copying it (we copy every
+  frame anyway), with the core's own software formula (pixel x, y goes to column y, row 223 - x), so it costs
+  no extra pass. Checked on PC: a vertical header starts turned, SELECT turns it back.
+- Picture size: as big as fits, aspect ratio kept. Horizontal: 373x240 on the top screen, 320x206 on the
+  bottom (the width limits it there). Vertical: 154x240.
+
+### Buttons
+
+The WonderSwan has two 4-way pads (X and Y) and A, B, START. The core's "auto" key map follows the turn:
+- Horizontal: X pad = D-pad / Circle Pad, Y pad = L (left), R (right), X (up), Y (down); A, B, START.
+- Vertical: Y pad = D-pad / Circle Pad, X pad = Y (up), X (right), A (down), B (left); WonderSwan A = L,
+  B = R.
+- The old 3DS has no ZL/ZR, which the core uses for Y up/down, so 3DS X and Y send those too (the core reads
+  them only in horizontal games, and the X/Y ids only in vertical ones, so nothing counts twice). ZL/ZR on a
+  New 3DS also work.
+- L and R are WonderSwan buttons here, so the **picture filter is on L / R while paused**.
+
+### Palettes for black-and-white games
+
+- **A while paused** cycles the core's 27 mono palettes (B goes back): greyscale, WonderSwan, WonderSwan Color,
+  SwanCrystal, Game Boy DMG / Pocket / Light, and others. It changes at once, no restart: the core rebuilds its
+  16 shades and reads them for every line it draws. Checked on PC.
+- Kept per game in `palette.txt` (in the game's settings folder). Colour games have their own colours, so the
+  pause screen says so instead.
+- The pause screen shows what the ROM header says (colour or mono, vertical or horizontal, save type).
+
+### Other details
+
+- **Saves:** the cartridge's EEPROM or SRAM (whichever it has), as `<rom>.srm` in
+  `sdmc:/retroarch/cores/savefiles/Beetle WonderSwan/` (RetroArch's folder for this core).
+- **Owner name:** the WonderSwan stores its owner's name, and some games greet the player with it. We give
+  the core the 3DS profile name (config block 0x000A0000); the core keeps only A-Z, a-z, 0-9 and spaces.
+- **Picture filter:** sharp bilinear is 2x here (the GB runner's 3x of 224 pixels is 672, past the 512x512
+  texture), then nearest, bilinear, integer.
+- **Core options:** all are answered on purpose. An unanswered option falls back to the core's built-in value,
+  which isn't always what RetroArch shows (the 60Hz mode is on in RetroArch's list but off in the code).
+- **Log** (`sdmc:/3ds/vckit/debug.txt`): per second the refreshes, WonderSwan frames run (75 = full speed) and
+  how many were hidden, and the time per WonderSwan frame, split into drawn and hidden ones. Full speed needs
+  under 13.2 ms per frame on average (16.7 ms a refresh / 1.26 frames). The top screen shows the same.
+
+Not yet: speed work (waits for the first log), save states, sound filter choice, the VCkit menu.
 
 ## Building everything
 

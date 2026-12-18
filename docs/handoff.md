@@ -3,7 +3,7 @@
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
 Branch: `claude/dreamy-ritchie-nji41j` (has all of `claude/vigilant-dijkstra-keo4j9` plus SGB). App 0.7.3+14, VCkit Link 0.2.2,
-GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch).
+GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.0 (`wsrunner/`).
 
 ## Who and how
 
@@ -29,9 +29,10 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
 
 - Game Boy / Color: **Gambatte in `runner/`**: done enough to ship (see below).
 - SNES: currently Snes9x 3DS (matbo87 fork) as its own app, not in our runner (see "SNES" below).
-- **WonderSwan is next** (Roxy, 2026-12-19). Research in research.md: NitroSwan (fast ARM assembly, made for
-  DS) vs Beetle Cygne (GPL, ~30-50 fps on o3ds). NitroSwan's core parts have no licence ("All rights
-  reserved"): ask its author first. Palettes for mono WonderSwan games, like GB.
+- **WonderSwan: Beetle Cygne in `wsrunner/`** (Roxy chose it, 2026-12-19). 0.1.0 built, waiting for her first
+  log: 75 Hz paced exactly (hidden frames not drawn), vertical games turned from the header, SELECT turns,
+  27 mono palettes on A while paused. Next: speed work from the log. NitroSwan = ideas only (no licence for its
+  core; Roxy doesn't want to contact its author). See how-it-works.md section 9.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

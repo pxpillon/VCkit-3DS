@@ -116,11 +116,11 @@ What already exists, and how each VCkit piece is normally done.
 - **Confirmed vs guessed:** the SGB logic was tested on PC with made-up packets (palettes, attribute
   blocks, mask, multiplayer ID, tile/border transfers, header check). Not yet tested with a real game.
 
-## WonderSwan (next console, research 2026-12-19, nothing built)
+## WonderSwan (next console, research 2026-12-19; Beetle Cygne chosen, wsrunner 0.1.0)
 
 Roxy wants WonderSwan next: it ran badly on her o3ds (most likely RetroArch's Beetle Cygne).
 
-- **Beetle Cygne** (Mednafen WonderSwan, libretro, GPL, C++): GameTechWiki lists it at ~30-50 fps on an o3ds,
+- **Beetle Cygne** (Mednafen WonderSwan, libretro, GPLv2, plain C in today's version): GameTechWiki lists it at ~30-50 fps on an o3ds,
   ~58 on a New 3DS. In our own runner it would lose RetroArch's overhead and get PGO like Gambatte did
   (+10% there), but 30-50 -> 60 is a bigger gap than that.
 - **NitroSwan** (FluBBa / Fredrik Ahlström, github.com/FluBBaOfWard/NitroSwan, V0.7.8, updated 2026-12):
@@ -133,6 +133,15 @@ Roxy wants WonderSwan next: it ran badly on her o3ds (most likely RetroArch's Be
     needs the author's permission (or a licence added). Ask FluBBa before building anything on it.
   - It can already be tried on a 3DS through DS mode (TWiLight Menu++): that shows how fast its core is
     without any porting.
+- **Chosen (Roxy, 2026-12-19): Beetle Cygne**, in our own host (`wsrunner/`, how-it-works.md section 9). Clear
+  licence, already builds for the 3DS (`platform=ctr` in its Makefile). NitroSwan stays an idea source only
+  (no code copied or translated), and Roxy doesn't want to contact its author for now.
+- **What Beetle's source showed (commit 4b01295), used in the host:** frame rate 3072000 / (159 x 256) = 75.47 Hz;
+  picture 224x144, RGB565 when the host accepts it; rotation through RETRO_ENVIRONMENT_SET_ROTATION, or turned in
+  software if the host says no; the ROM header's vertical flag is read by Mednafen upstream but switched off in
+  Beetle; the 60Hz mode (5 frames in 4 refreshes) is RetroArch's default but off in the code; frameskip follows the
+  host's audio buffer status callback; save memory is the cartridge EEPROM or SRAM; mono palettes are applied per
+  line from a 16-entry table, so they change at once.
 - **Other options seen:** SwanGBA (FluBBa's GBA version), DualSwan / WonDerS (old DS emulator).
 - **Other bases looked at as "translate and shrink" candidates** (GameTechWiki's table; licences there are partly
   garbled): ares (ISC, cycle-accurate, heavy C++), Mesen2 (GPLv3, accurate, heavy C++), StoicGoose (MIT, C#,

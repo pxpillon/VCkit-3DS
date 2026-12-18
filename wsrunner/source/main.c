@@ -1,0 +1,1673 @@
+/* VCkit WonderSwan runner: a small libretro host for the 3DS that runs one
+ * WonderSwan / WonderSwan Color game, with the Beetle Cygne core (Mednafen's
+ * wswan, libretro/beetle-wswan-libretro) linked straight in.
+ *
+ * Made from the Game Boy runner's host (runner/source/main.c): the same
+ * picture path, sound queue, background writer, debug log, swipe between
+ * screens and picture filters. The Game Boy parts (Super Game Boy, tilt,
+ * Gambatte's profiling hooks) are left out. What is new here:
+ *  - 75 Hz: the WonderSwan draws 75.47 frames a second, the 3DS screen 59.83.
+ *    We run the emulator at its true speed (1 or 2 frames per screen refresh)
+ *    and show the last one; the hidden ones aren't drawn (see frames_due).
+ *  - Turning the screen: vertical games (a flag in the ROM header) start
+ *    turned; SELECT turns it while playing (the core's own button).
+ *  - Buttons: the WonderSwan has two 4-way pads (X and Y) plus A, B, START.
+ *  - Mono palettes: A while paused cycles the core's palettes for
+ *    black-and-white games, at once (no restart).
+ * How and why: docs/how-it-works.md, section 9. */
+#include <3ds.h>
+#include <citro2d.h>
+#include <dirent.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <math.h>
+#include "libretro.h"
+
+#ifndef VCKIT_VERSION
+#define VCKIT_VERSION "dev"
+#endif
+#ifndef CORE_OPT
+#define CORE_OPT "O2"
+#endif
+
+static void dlog(const char *fmt, ...); /* the debug log, below */
+
+u32 __stacksize__ = 256 * 1024;
+
+/* ---------- Paths ---------- */
+/* Saves where RetroArch keeps them for this core (folder = the core's name),
+ * so saves from RetroArch carry over both ways */
+#define SAVE_DIR   "sdmc:/retroarch/cores/savefiles/Beetle WonderSwan"
+#define SYSTEM_DIR "sdmc:/retroarch/cores/system"
+static char game_path[300], game_name[200], save_path[400];
+static char game_dir[200];   /* sdmc:/3ds/vckit/<TitleID>/: settings */
+
+/* ---------- Screens ---------- */
+#define TOP_W 400
+#define BOT_W 320
+#define SCR_H 240
+static C3D_RenderTarget *top_target, *bot_target;
+static C2D_TextBuf text_buf;
+
+/* The game's picture: copied (and turned, for vertical games) into a linear
+ * buffer, then moved by the GPU into a tiled 256x256 texture */
+static C3D_Tex game_tex;
+static u16 *game_linear;
+static Tex3DS_SubTexture game_sub;
+static unsigned game_w = 224, game_h = 144;
+#define TEX_FLAGS (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(1) | GX_TRANSFER_RAW_COPY(0) | \
+      GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB565) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) | \
+      GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
+
+/* Which screen holds the game, and the slide between them */
+static int   game_on_bottom;
+static float slide, slide_from, slide_to;
+static u64   slide_start;
+#define SLIDE_MS 300.0f
+
+/* ---------- Timing: 75 Hz on a 60 Hz screen ---------- */
+/* The WonderSwan's frame rate is 3072000 / (159 * 256) = 75.4717 Hz (the core's
+ * MEDNAFEN_CORE_TIMING_FPS; 159 lines of 256 clocks at 3.072 MHz). The 3DS
+ * screen refreshes at ~59.83 Hz. RetroArch's way (the core's "60Hz mode", on by
+ * default there) runs 5 frames every 4 refreshes: the game then runs at 60.38
+ * frames a second, 0.9% slow on our screen, and the sound is that much lower.
+ * Here instead we count: each refresh adds 75.4717 / 59.8261 = 1.26 frames
+ * owed, and we run every whole frame owed (usually 1, every 4th refresh 2).
+ * Game speed and sound pitch are then exact. The motion looks the same as the
+ * 60Hz mode (one frame in five is never seen).
+ * The frame that isn't shown isn't drawn either: the core skips drawing when
+ * its frameskip is on and the host says the sound is about to run out
+ * (RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK). We say exactly that
+ * before each hidden frame, and not otherwise. */
+#define SCREEN_HZ 59.8261f
+static float core_fps = 75.4717f;
+static double frames_due;
+static retro_audio_buffer_status_callback_t buf_status_cb;
+static int emu_frames_sec, hidden_frames_sec;
+
+/* ---------- Sound ---------- */
+/* Each screen refresh's sound (1 or 2 emulator frames) goes into one DSP
+ * buffer, played at the core's own rate (the game runs at true speed). A small
+ * correction keeps the queue near its target. */
+#define AUDIO_BUFS     12
+#define AUDIO_MAX      4096   /* stereo frames per buffer */
+#define AUDIO_TARGET   4      /* buffers queued, ~67 ms */
+static ndspWaveBuf wave[AUDIO_BUFS];
+static s16 *wave_data[AUDIO_BUFS];
+static s16  staging[AUDIO_MAX * 2];
+static size_t staged;
+static bool  audio_ok;
+static float audio_base_rate;
+static int audio_dry_count, audio_queue_now;
+
+/* Sound recorder (test builds): the last 20 s of the emulator's own sound,
+ * saved as sdmc:/3ds/vckit/sound-last20s.wav on quit, and clicks counted */
+#define REC_SECONDS 20
+static s16   *rec_buf;
+static size_t rec_frames, rec_pos;
+static bool   rec_wrapped;
+static int    audio_jumps, audio_queue_min = 99, audio_clipped;
+static s16    last_l, last_r;
+static u32    rec_rate = 44100;
+static u64 upload_ticks, upload_ticks_sec;
+
+/* ---------- Input and state ---------- */
+static u32 pad_mask;
+static bool quit_requested;
+static int  fps_frames;
+static bool show_fps = true;   /* test builds: always on */
+
+/* ---------- The ROM header ---------- */
+/* The last 10 bytes of a WonderSwan ROM (Mednafen wswan Load(), WSdev wiki
+ * "ROM header"): [0] publisher, [1] colour (bit 0: made for WonderSwan
+ * Color), [2] game id, [3] revision, [4] ROM size, [5] save type, [6] flags
+ * (bit 0: vertical; Mednafen upstream turns the screen from it, Beetle has
+ * that line switched off), [7] mapper, [8..9] checksum. */
+static bool hdr_color, hdr_vertical;
+static u8   hdr_save;
+
+/* ---------- Turning the screen ---------- */
+/* The core tells us with RETRO_ENVIRONMENT_SET_ROTATION (we say yes, so it
+ * always gives us the 224x144 picture): 1 = turned 90 degrees
+ * counter-clockwise. We turn it while copying it (we copy every frame
+ * anyway), with the same formula as the core's own software path
+ * (ROTATE_PIXEL_BUF in libretro.c). */
+static unsigned rotation;          /* 0 or 1 */
+static const char *opt_rotate;     /* "portrait"/"landscape" at the start, then "manual" */
+static bool rotate_settled;
+
+/* ---------- Mono palettes ---------- */
+/* The core's own list (libretro_core_options.h, wswan_mono_palette), in its
+ * order. Only black-and-white games use it (Mednafen applies it to the mono
+ * display mode); colour games have their own colours. */
+static const char *pal_keys[] = {
+   "default", "wonderswan", "wondeswan_color", "swancrystal", "gb_dmg", "gb_pocket", "gb_light",
+   "blossom_pink", "bubbles_blue", "buttercup_green", "digivice", "game_com", "gameking",
+   "game_master", "golden_wild", "greenscale", "hokage_orange", "labo_fawn",
+   "legendary_super_saiyan", "microvision", "million_live_gold", "odyssey_gold",
+   "shiny_sky_blue", "slime_blue", "ti_83", "travel_wood", "virtual_boy" };
+static const char *pal_names[] = {
+   "Greyscale", "WS - WonderSwan", "WS - WonderSwan Color", "WS - SwanCrystal", "Game Boy DMG",
+   "Game Boy Pocket", "Game Boy Light", "Blossom Pink", "Bubbles Blue", "Buttercup Green",
+   "Digivice", "Game.com", "GameKing", "Game Master", "Golden Wild", "Greenscale",
+   "Hokage Orange", "Labo Fawn", "Legendary Super Saiyan", "Microvision", "Million Live Gold",
+   "Odyssey Gold", "Shiny Sky Blue", "Slime Blue", "TI-83", "Travel Wood", "Virtual Boy" };
+#define PAL_COUNT ((int)(sizeof(pal_keys) / sizeof(pal_keys[0])))
+static int palette;
+static C2D_TextBuf mode_buf;
+static C2D_Text txt_running, txt_header, txt_pal;
+static u64 mode_shown_at;
+
+/* ---------- Core options ---------- */
+/* What the core is told when it asks for a setting. Every option is answered
+ * on purpose: unanswered ones fall back to the core's built-in values, which
+ * aren't always the defaults RetroArch shows (60Hz mode, for one). */
+static bool options_changed;
+
+static const char *core_option(const char *key)
+{
+   if (!strcmp(key, "wswan_rotate_display"))      return opt_rotate;
+   if (!strcmp(key, "wswan_rotate_keymap"))       return "auto"; /* buttons follow the turn */
+   if (!strcmp(key, "wswan_mono_palette"))        return pal_keys[palette];
+   if (!strcmp(key, "wswan_gfx_colors"))          return "16bit"; /* RGB565, what the GPU takes */
+   if (!strcmp(key, "wswan_frameskip"))           return "auto";  /* driven by us: hidden frames */
+   if (!strcmp(key, "wswan_frameskip_threshold")) return "33";
+   if (!strcmp(key, "wswan_60hz_mode"))           return "disabled"; /* we pace 75 Hz ourselves */
+   if (!strcmp(key, "wswan_sound_sample_rate"))   return "44100";
+   if (!strcmp(key, "wswan_sound_low_pass"))      return "disabled";
+   if (!strcmp(key, "wswan_language"))            return "english";
+   if (!strcmp(key, "wswan_name_source"))         return "frontend"; /* the 3DS profile name */
+   return NULL;
+}
+
+/* ---------- Small helpers ---------- */
+static void mkdirs(const char *path)
+{
+   char tmp[400];
+   char *p;
+   snprintf(tmp, sizeof(tmp), "%s", path);
+   for (p = tmp + 6; *p; p++)
+      if (*p == '/')
+      {
+         *p = 0;
+         mkdir(tmp, 0777);
+         *p = '/';
+      }
+   mkdir(tmp, 0777);
+}
+
+static bool write_file(const char *path, const void *data, size_t len)
+{
+   /* A temporary name first, then renamed: a power cut never leaves a
+    * half-written save */
+   char tmp[420];
+   FILE *f;
+   snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+   if (!(f = fopen(tmp, "wb")))
+      return false;
+   if (fwrite(data, 1, len, f) != len)
+   {
+      fclose(f);
+      remove(tmp);
+      return false;
+   }
+   fclose(f);
+   remove(path);
+   return rename(tmp, path) == 0;
+}
+
+static size_t read_file(const char *path, void *data, size_t len)
+{
+   FILE *f = fopen(path, "rb");
+   size_t n;
+   if (!f)
+      return 0;
+   n = fread(data, 1, len, f);
+   fclose(f);
+   return n;
+}
+
+static void *read_whole(const char *path, size_t *len)
+{
+   FILE *f = fopen(path, "rb");
+   void *buf;
+   long n;
+   if (!f)
+      return NULL;
+   fseek(f, 0, SEEK_END);
+   n = ftell(f);
+   fseek(f, 0, SEEK_SET);
+   buf = malloc(n > 0 ? n : 1);
+   if (buf && fread(buf, 1, n, f) != (size_t)n)
+   {
+      free(buf);
+      buf = NULL;
+   }
+   fclose(f);
+   *len = n;
+   return buf;
+}
+
+/* ---------- Debug log (test builds) ---------- */
+/* sdmc:/3ds/vckit/debug.txt (the previous run: debug-old.txt). Lines collect
+ * in memory and go to the SD card every 5 seconds, from the background
+ * writer. */
+#define LOG_DIR  "sdmc:/3ds/vckit"
+#define LOG_PATH LOG_DIR "/debug.txt"
+#define LOG_OLD  LOG_DIR "/debug-old.txt"
+static FILE  *log_f;
+static char   log_buf[32768];
+static size_t log_len;
+static int    log_dropped;
+static u64    log_t0;
+
+static void dlog(const char *fmt, ...)
+{
+   va_list ap;
+   int n;
+   size_t room = sizeof(log_buf) - log_len;
+   char stamp[16];
+   if (!log_f)
+      return;
+   snprintf(stamp, sizeof(stamp), "%7.2f ", (osGetTime() - log_t0) / 1000.0);
+   if (room < 200)
+   {
+      log_dropped++;
+      return;
+   }
+   memcpy(log_buf + log_len, stamp, strlen(stamp));
+   log_len += strlen(stamp);
+   room    -= strlen(stamp);
+   va_start(ap, fmt);
+   n = vsnprintf(log_buf + log_len, room - 1, fmt, ap);
+   va_end(ap);
+   if (n < 0)
+      n = 0;
+   if ((size_t)n > room - 2)
+      n = (int)room - 2;
+   log_len += n;
+   if (log_len && log_buf[log_len - 1] != '\n')
+      log_buf[log_len++] = '\n';
+}
+
+static void log_flush(void)
+{
+   if (!log_f || !log_len)
+      return;
+   fwrite(log_buf, 1, log_len, log_f);
+   if (log_dropped)
+   {
+      char tmp[64];
+      int n = snprintf(tmp, sizeof(tmp), "        (%d lines lost: too many at once)\n", log_dropped);
+      fwrite(tmp, 1, n, log_f);
+      log_dropped = 0;
+   }
+   fflush(log_f);
+   log_len = 0;
+}
+
+/* ---------- Background writer ---------- */
+/* Saves, the log and small settings files are written by a second thread, so
+ * the slow SD card never stalls the game (Game Boy runner 0.1.4). */
+static Thread     io_thread;
+static LightEvent io_wake;
+static volatile bool io_quit;
+static volatile bool io_save_busy, io_log_busy;
+static u8   *io_save_copy;
+static size_t io_save_len;
+static char  io_log_copy[sizeof(log_buf)];
+static size_t io_log_len;
+static volatile float io_save_ms, io_log_ms;
+static volatile int   io_save_done, io_save_ok, io_log_done;
+static char io_small_path[300], io_small_data[64];
+static volatile bool io_small_busy;
+
+static void io_main(void *arg)
+{
+   (void)arg;
+   for (;;)
+   {
+      LightEvent_Wait(&io_wake);
+      if (io_save_busy)
+      {
+         u64 t0 = svcGetSystemTick();
+         bool ok;
+         mkdirs(SAVE_DIR);
+         ok = write_file(save_path, io_save_copy, io_save_len);
+         io_save_ms = (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000.0f);
+         io_save_ok = ok;
+         io_save_done++;
+         io_save_busy = false;
+      }
+      if (io_small_busy)
+      {
+         FILE *f = fopen(io_small_path, "w");
+         if (f)
+         {
+            fputs(io_small_data, f);
+            fclose(f);
+         }
+         io_small_busy = false;
+      }
+      if (io_log_busy)
+      {
+         u64 t0 = svcGetSystemTick();
+         if (log_f)
+         {
+            fwrite(io_log_copy, 1, io_log_len, log_f);
+            fflush(log_f);
+         }
+         io_log_ms = (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000.0f);
+         io_log_done++;
+         io_log_busy = false;
+      }
+      if (io_quit)
+         break;
+   }
+}
+
+static void io_start(void)
+{
+   s32 prio = 0x30;
+   svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+   LightEvent_Init(&io_wake, RESET_ONESHOT);
+   io_thread = threadCreate(io_main, NULL, 16 * 1024, prio + 1 < 0x3F ? prio + 1 : 0x3F, 0, false);
+}
+
+static void io_stop(void)
+{
+   if (!io_thread)
+      return;
+   io_quit = true;
+   LightEvent_Signal(&io_wake);
+   threadJoin(io_thread, U64_MAX);
+   threadFree(io_thread);
+   io_thread = NULL;
+}
+
+static void write_small_file(const char *path, const char *text)
+{
+   FILE *f;
+   if (io_thread)
+   {
+      int tries = 0;
+      while (io_small_busy && tries++ < 50)
+         svcSleepThread(1000000);
+      if (!io_small_busy)
+      {
+         snprintf(io_small_path, sizeof(io_small_path), "%s", path);
+         snprintf(io_small_data, sizeof(io_small_data), "%s", text);
+         io_small_busy = true;
+         LightEvent_Signal(&io_wake);
+         return;
+      }
+   }
+   if ((f = fopen(path, "w")))
+   {
+      fputs(text, f);
+      fclose(f);
+   }
+}
+
+static void log_flush_async(void)
+{
+   if (!io_thread)
+   {
+      log_flush();
+      return;
+   }
+   if (!log_f || !log_len || io_log_busy)
+      return;
+   memcpy(io_log_copy, log_buf, log_len);
+   io_log_len = log_len;
+   log_len = 0;
+   io_log_busy = true;
+   LightEvent_Signal(&io_wake);
+}
+
+static void log_open(void)
+{
+   mkdirs(LOG_DIR);
+   remove(LOG_OLD);
+   rename(LOG_PATH, LOG_OLD);
+   log_f  = fopen(LOG_PATH, "w");
+   log_t0 = osGetTime();
+}
+
+static void log_close(void)
+{
+   log_flush();
+   if (log_f)
+      fclose(log_f);
+   log_f = NULL;
+}
+
+/* ---------- Finding the game ---------- */
+/* The ROM packed in romfs:/vckit/, or (test builds) the first WonderSwan game
+ * in sdmc:/vckit-test/ (Game Boy games there are left for the GB runner) */
+static bool find_game(void)
+{
+   const char *folders[2] = { "romfs:/vckit", "sdmc:/vckit-test" };
+   int i;
+   for (i = 0; i < 2; i++)
+   {
+      DIR *dir = opendir(folders[i]);
+      struct dirent *ent;
+      if (!dir)
+         continue;
+      while ((ent = readdir(dir)))
+      {
+         const char *dot = strrchr(ent->d_name, '.');
+         if (ent->d_name[0] == '.' || !dot)
+            continue;
+         if (strcasecmp(dot, ".ws") && strcasecmp(dot, ".wsc") && strcasecmp(dot, ".pc2"))
+            continue;
+         snprintf(game_path, sizeof(game_path), "%s/%s", folders[i], ent->d_name);
+         snprintf(game_name, sizeof(game_name), "%.*s", (int)(dot - ent->d_name), ent->d_name);
+         closedir(dir);
+         return true;
+      }
+      closedir(dir);
+   }
+   return false;
+}
+
+/* ---------- libretro callbacks ---------- */
+static void core_log(enum retro_log_level level, const char *fmt, ...)
+{
+   static const char *names[4] = { "debug", "info", "WARN", "ERROR" };
+   char msg[200];
+   size_t n;
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(msg, sizeof(msg), fmt, ap);
+   va_end(ap);
+   n = strlen(msg);
+   while (n && (msg[n - 1] == '\n' || msg[n - 1] == '\r'))
+      msg[--n] = 0;
+   dlog("core %s: %s", names[level < 4 ? level : 3], msg);
+}
+
+static void audio_rate_set(float rate);
+
+static bool environment(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_GET_VARIABLE:
+         {
+            struct retro_variable *v = (struct retro_variable*)data;
+            v->value = core_option(v->key);
+            return v->value != NULL;
+         }
+      case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+         *(bool*)data   = options_changed;
+         options_changed = false;
+         return true;
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         return *(enum retro_pixel_format*)data == RETRO_PIXEL_FORMAT_RGB565;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+         *(const char**)data = SYSTEM_DIR;
+         return true;
+      case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+         *(const char**)data = SAVE_DIR;
+         return true;
+      case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+         *(bool*)data = true;
+         return true;
+      case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+         return true;
+      case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         ((struct retro_log_callback*)data)->log = core_log;
+         return true;
+      case RETRO_ENVIRONMENT_SET_ROTATION:
+         {
+            unsigned r = *(const unsigned*)data;
+            if (r > 1)
+               return false; /* the core only asks for 0 or 1 */
+            if (r != rotation)
+               dlog("screen turned: %s", r ? "vertical (90 degrees)" : "horizontal");
+            rotation = r;
+            return true;
+         }
+      case RETRO_ENVIRONMENT_GET_USERNAME:
+         /* The console's owner name (some games greet the player with it):
+          * the 3DS profile name, config block 0x000A0000 (3dbrew "Config
+          * Savegame": UTF-16, up to 10 characters). The core keeps only
+          * A-Z, a-z, 0-9 and spaces. */
+         {
+            static char name[11];
+            u16 w[0x1C / 2];
+            int i, n = 0;
+            if (!name[0] && R_SUCCEEDED(cfguInit()))
+            {
+               memset(w, 0, sizeof(w));
+               if (R_SUCCEEDED(CFGU_GetConfigInfoBlk2(sizeof(w), 0x000A0000, w)))
+                  for (i = 0; i < 10 && w[i]; i++)
+                     if (w[i] < 0x80)
+                        name[n++] = (char)w[i];
+               name[n] = 0;
+               cfguExit();
+               dlog("owner name for the game: \"%s\" (from the 3DS profile)", name);
+            }
+            if (!name[0])
+               return false;
+            *(const char**)data = name;
+            return true;
+         }
+      case RETRO_ENVIRONMENT_SET_GEOMETRY:
+         return true; /* the size comes with each frame */
+      case RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK:
+         {
+            const struct retro_audio_buffer_status_callback *cb =
+                  (const struct retro_audio_buffer_status_callback*)data;
+            buf_status_cb = cb ? cb->callback : NULL;
+            return true;
+         }
+      case RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY:
+         return true; /* our queue is fixed (~67 ms) */
+      case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+         {
+            const struct retro_system_av_info *av = (const struct retro_system_av_info*)data;
+            core_fps = (float)av->timing.fps;
+            if (av->timing.sample_rate > 0)
+               audio_rate_set((float)av->timing.sample_rate);
+         }
+         return true;
+      case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+         return false; /* the core falls back to the old way of listing options */
+      case RETRO_ENVIRONMENT_SET_VARIABLES:
+      case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+      case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
+      case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
+      case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS:
+      case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS:
+         return true;
+      default:
+         return false;
+   }
+}
+
+/* The core's frame (224x144, RGB565), turned for vertical games:
+ * pixel (x, y) goes to column y, row 223 - x (ROTATE_PIXEL_BUF) */
+static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   unsigned x, y;
+   if (!data)
+      return; /* a hidden frame: nothing drawn */
+   if (w > 256) w = 256;
+   if (h > 256) h = 256;
+   if (rotation && w <= 256 && h <= 256)
+   {
+      for (y = 0; y < h; y++)
+      {
+         const u16 *src = (const u16*)((const u8*)data + y * pitch);
+         u16 *dst = game_linear + (w - 1) * 256 + y;
+         for (x = 0; x < w; x++, dst -= 256)
+            *dst = src[x];
+      }
+      game_w = h;
+      game_h = w;
+   }
+   else
+   {
+      for (y = 0; y < h; y++)
+         memcpy(game_linear + y * 256, (const u8*)data + y * pitch, w * 2);
+      game_w = w;
+      game_h = h;
+   }
+   {
+      u64 t0 = svcGetSystemTick();
+      GSPGPU_FlushDataCache(game_linear, 256 * 256 * 2);
+      C3D_SyncDisplayTransfer((u32*)game_linear, GX_BUFFER_DIM(256, 256),
+            (u32*)game_tex.data, GX_BUFFER_DIM(256, 256), TEX_FLAGS);
+      upload_ticks += svcGetSystemTick() - t0;
+      upload_ticks_sec += svcGetSystemTick() - t0;
+   }
+   game_sub.width  = game_w;
+   game_sub.height = game_h;
+   game_sub.left   = 0.0f;
+   game_sub.top    = 1.0f;
+   game_sub.right  = game_w / 256.0f;
+   game_sub.bottom = 1.0f - game_h / 256.0f;
+}
+
+static size_t audio_batch(const int16_t *data, size_t frames)
+{
+   size_t room = AUDIO_MAX - staged;
+   if (frames > room)
+      frames = room;
+   memcpy(staging + staged * 2, data, frames * 4);
+   staged += frames;
+   return frames;
+}
+
+static void audio_sample(int16_t l, int16_t r)
+{
+   int16_t s[2] = { l, r };
+   audio_batch(s, 1);
+}
+
+static void input_poll(void) { }
+
+static int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+   (void)index;
+   if (port || device != RETRO_DEVICE_JOYPAD)
+      return 0;
+   if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
+      return (int16_t)pad_mask;
+   return (pad_mask >> id) & 1;
+}
+
+/* ---------- Sound ---------- */
+static void audio_rate_set(float rate)
+{
+   rec_rate        = (u32)(rate + 0.5f);
+   audio_base_rate = rate; /* true speed: no stretch */
+   if (audio_ok)
+      ndspChnSetRate(0, audio_base_rate);
+}
+
+static void audio_init(void)
+{
+   int i;
+   struct retro_system_av_info av;
+   float mix[12] = { 1.0f, 1.0f };
+   retro_get_system_av_info(&av);
+   core_fps = (float)av.timing.fps;
+   audio_rate_set((float)av.timing.sample_rate);
+   if (R_FAILED(ndspInit()))
+   {
+      dlog("sound: ndspInit failed (no sdmc:/3ds/dspfirm.cdc? run DSP1 once)");
+      return;
+   }
+   audio_ok = true;
+   rec_frames = (size_t)(audio_base_rate * REC_SECONDS);
+   rec_buf = (s16*)malloc(rec_frames * 4);
+   ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+   ndspChnReset(0);
+   ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
+   ndspChnSetRate(0, audio_base_rate);
+   ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+   ndspChnSetMix(0, mix);
+   for (i = 0; i < AUDIO_BUFS; i++)
+   {
+      wave_data[i] = (s16*)linearAlloc(AUDIO_MAX * 4);
+      memset(&wave[i], 0, sizeof(wave[i]));
+      wave[i].data_vaddr = wave_data[i];
+      wave[i].status     = NDSP_WBUF_DONE;
+   }
+}
+
+/* Once a screen refresh, after the core ran: hand its sound to the DSP */
+static void audio_push(void)
+{
+   int i, queued = 0;
+   ndspWaveBuf *free_buf = NULL;
+   if (!audio_ok || !staged)
+   {
+      staged = 0;
+      return;
+   }
+   for (i = 0; i < AUDIO_BUFS; i++)
+   {
+      if (wave[i].status == NDSP_WBUF_DONE || wave[i].status == NDSP_WBUF_FREE)
+      {
+         if (!free_buf)
+            free_buf = &wave[i];
+      }
+      else
+         queued++;
+   }
+   /* Ran dry: one buffer of the last sample held, so the queue refills
+    * instead of crackling */
+   if (queued == 0 && free_buf)
+   {
+      size_t k;
+      audio_dry_count++;
+      for (k = 0; k < staged; k++)
+      {
+         free_buf->data_pcm16[k * 2]     = last_l;
+         free_buf->data_pcm16[k * 2 + 1] = last_r;
+      }
+      free_buf->nsamples = staged;
+      DSP_FlushDataCache(free_buf->data_pcm16, staged * 4);
+      ndspChnWaveBufAdd(0, free_buf);
+      free_buf = NULL;
+      for (i = 0; i < AUDIO_BUFS && !free_buf; i++)
+         if (wave[i].status == NDSP_WBUF_DONE || wave[i].status == NDSP_WBUF_FREE)
+            free_buf = &wave[i];
+      queued = 1;
+   }
+   if (free_buf)
+   {
+      size_t k;
+      for (k = 0; k < staged; k++)
+      {
+         s16 l = staging[k * 2], r = staging[k * 2 + 1];
+         if (abs(l - last_l) > 12000 || abs(r - last_r) > 12000)
+            audio_jumps++;
+         if (l == 32767 || l == -32768 || r == 32767 || r == -32768)
+            audio_clipped++;
+         last_l = l;
+         last_r = r;
+      }
+      if (rec_buf)
+         for (k = 0; k < staged; k++)
+         {
+            rec_buf[rec_pos * 2]     = staging[k * 2];
+            rec_buf[rec_pos * 2 + 1] = staging[k * 2 + 1];
+            if (++rec_pos == rec_frames)
+            {
+               rec_pos = 0;
+               rec_wrapped = true;
+            }
+         }
+      memcpy(free_buf->data_pcm16, staging, staged * 4);
+      free_buf->nsamples = staged;
+      DSP_FlushDataCache(free_buf->data_pcm16, staged * 4);
+      ndspChnWaveBufAdd(0, free_buf);
+      queued++;
+   }
+   {
+      float adj = 1.0f + 0.005f * (float)(queued - AUDIO_TARGET) / AUDIO_TARGET;
+      if (adj > 1.005f) adj = 1.005f;
+      if (adj < 0.995f) adj = 0.995f;
+      ndspChnSetRate(0, audio_base_rate * adj);
+   }
+   audio_queue_now = queued;
+   if (queued < audio_queue_min)
+      audio_queue_min = queued;
+   staged = 0;
+}
+
+/* ---------- Saves (RetroArch's format: <rom>.srm) ---------- */
+/* The core's save memory is the cartridge's EEPROM or SRAM, whichever it has
+ * (retro_get_memory_data). The console's own EEPROM (owner name) isn't kept. */
+static u32 save_hash;
+static size_t io_save_len_max;
+
+static u32 hash_bytes(const u8 *p, size_t n)
+{
+   u32 h = 2166136261u;
+   while (n--)
+      h = (h ^ *p++) * 16777619u;
+   return h;
+}
+
+static void saves_load(void)
+{
+   void *ram = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   size_t n  = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+   if (ram && n)
+   {
+      size_t got = read_file(save_path, ram, n);
+      save_hash = hash_bytes(ram, n);
+      dlog("save: %s (%u bytes, %s)", save_path, (unsigned)n, got ? "loaded" : "none yet");
+   }
+   else
+      dlog("save: this game has no save memory");
+}
+
+static void saves_write(bool force)
+{
+   u8 *ram   = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   size_t n  = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+   u32 h;
+   if (!ram || !n)
+      return;
+   h = hash_bytes(ram, n);
+   if (!force && h == save_hash)
+      return;
+   if (!force && io_thread && io_save_copy && n <= io_save_len_max)
+   {
+      if (io_save_busy)
+         return;
+      memcpy(io_save_copy, ram, n);
+      io_save_len  = n;
+      save_hash    = h;
+      io_save_busy = true;
+      LightEvent_Signal(&io_wake);
+      return;
+   }
+   {
+      u64 t0 = svcGetSystemTick();
+      bool ok;
+      mkdirs(SAVE_DIR);
+      ok = write_file(save_path, ram, n);
+      if (ok)
+         save_hash = h;
+      dlog("save written (%u bytes): %s, took %.1f ms", (unsigned)n, ok ? "ok" : "FAILED",
+            (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000.0f));
+   }
+}
+
+/* ---------- Moving the game between screens ---------- */
+static void move_game(int to_bottom)
+{
+   char p[300];
+   if (to_bottom == game_on_bottom)
+      return;
+   game_on_bottom = to_bottom;
+   slide_from     = slide;
+   slide_to       = to_bottom ? 1.0f : 0.0f;
+   slide_start    = osGetTime();
+   snprintf(p, sizeof(p), "%s/screen.txt", game_dir);
+   write_small_file(p, to_bottom ? "bottom\n" : "top\n");
+}
+
+static void slide_update(void)
+{
+   float t = (osGetTime() - slide_start) / SLIDE_MS;
+   if (t >= 1.0f)
+      slide = slide_to;
+   else
+   {
+      t     = t * t * (3.0f - 2.0f * t);
+      slide = slide_from + (slide_to - slide_from) * t;
+   }
+}
+
+/* ---------- Measuring (test builds) ---------- */
+/* Top screen, once a second:
+ *   FPS   = screen refreshes we drew; emu = WonderSwan frames run (75 = full speed)
+ *   core  = the emulator's work per refresh (1 or 2 frames), avg / worst ms
+ *   frame = per WonderSwan frame: under 13.2 ms keeps full speed
+ *           (16.7 ms a refresh / 1.26 frames)
+ *   late / missed / dry / queue as in the GB runner */
+#define TICKS_PER_MS (SYSCLOCK_ARM11 / 1000.0f)
+static struct { float core_sum, core_max, up_sum, up_max, draw_sum, draw_max; int frames, missed; } diag;
+static char diag_line[200];
+static u64 diag_t0, loop_prev;
+static u64 emu_ticks_sec;      /* time in retro_run this second */
+static u64 emu_ticks_shown, emu_ticks_hidden; /* split: drawn vs hidden frames */
+enum { EV_LOG = 1, EV_SAVE = 2, EV_TOUCH = 4, EV_SLIDE = 8, EV_LATE = 16 };
+static struct { float core, gpu, other, wait; int events; } last_frame;
+static float wait_sum, wait_max;
+static int stutters_logged_this_second;
+static int frame_events;
+static int late_count;
+static int behind_count;       /* refreshes where we owed more than 2 frames */
+
+static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
+{
+   float core = (t_core - t_start) / TICKS_PER_MS;
+   float draw = (t_end - t_core) / TICKS_PER_MS;
+   float up   = upload_ticks / TICKS_PER_MS;
+   upload_ticks = 0;
+   diag.up_sum += up;
+   if (up > diag.up_max) diag.up_max = up;
+   diag.core_sum += core;
+   diag.draw_sum += draw;
+   if (core > diag.core_max) diag.core_max = core;
+   if (draw > diag.draw_max) diag.draw_max = draw;
+   if (loop_prev && (t_start - loop_prev) / TICKS_PER_MS > 1.5f * 1000.0f / SCREEN_HZ)
+   {
+      diag.missed++;
+      if (stutters_logged_this_second++ < 20)
+         dlog("stutter: frame took %.1f ms (core %.1f, gpu %.1f, other %.1f, wait %.1f)%s%s%s%s",
+               (t_start - loop_prev) / TICKS_PER_MS, last_frame.core, last_frame.gpu,
+               last_frame.other, last_frame.wait,
+               last_frame.events & EV_LOG   ? "  after log write" : "",
+               last_frame.events & EV_SAVE  ? "  after save write" : "",
+               last_frame.events & EV_TOUCH ? "  touch" : "",
+               last_frame.events & EV_SLIDE ? "  sliding" : "");
+   }
+   loop_prev = t_start;
+   last_frame.core  = core;
+   last_frame.gpu   = up;
+   last_frame.other = draw;
+   diag.frames++;
+   if (osGetTime() - diag_t0 >= 1000)
+   {
+      int shown = emu_frames_sec - hidden_frames_sec;
+      double per_frame = emu_frames_sec ? emu_ticks_sec / TICKS_PER_MS / emu_frames_sec : 0.0;
+      snprintf(diag_line, sizeof(diag_line),
+            "%d FPS  emu %d/75  frame %.1f ms  core %.1f/%.1f\nlate %d  missed %d  sound dry %d  queue %d%s",
+            diag.frames, emu_frames_sec, per_frame, diag.core_sum / diag.frames, diag.core_max,
+            late_count, diag.missed, audio_dry_count, audio_queue_now,
+            audio_ok ? "" : "  NO SOUND: run DSP1 once");
+      dlog("second: %d refreshes, %d WonderSwan frames (%d hidden), core %.1f/%.1f ms, gpu %.1f/%.1f, other %.1f/%.1f, wait %.1f/%.1f, late %d, missed %d, behind %d, sound dry %d, queue %d",
+            diag.frames, emu_frames_sec, hidden_frames_sec, diag.core_sum / diag.frames, diag.core_max,
+            diag.up_sum / diag.frames, diag.up_max, diag.draw_sum / diag.frames, diag.draw_max,
+            wait_sum / diag.frames, wait_max, late_count, diag.missed, behind_count,
+            audio_dry_count, audio_queue_now);
+      dlog("per WonderSwan frame: %.2f ms on average; drawn frames %.2f ms, hidden (not drawn) %.2f ms; picture hand-off %.2f ms per refresh",
+            per_frame,
+            shown ? emu_ticks_shown / TICKS_PER_MS / shown : 0.0,
+            hidden_frames_sec ? emu_ticks_hidden / TICKS_PER_MS / hidden_frames_sec : 0.0,
+            upload_ticks_sec / TICKS_PER_MS / diag.frames);
+      if (audio_jumps || audio_clipped || audio_queue_min < 2)
+         dlog("sound: %d sudden jumps, %d clipped samples, queue low point %d",
+               audio_jumps, audio_clipped, audio_queue_min);
+      audio_jumps = audio_clipped = 0;
+      audio_queue_min = 99;
+      wait_sum = wait_max = 0;
+      late_count = behind_count = 0;
+      emu_frames_sec = hidden_frames_sec = 0;
+      emu_ticks_sec = emu_ticks_shown = emu_ticks_hidden = upload_ticks_sec = 0;
+      stutters_logged_this_second = 0;
+      memset(&diag, 0, sizeof(diag));
+      audio_dry_count = 0;
+      diag_t0 = osGetTime();
+   }
+}
+
+/* ---------- Drawing ---------- */
+static C2D_TextBuf static_buf;
+static C2D_Text txt_top_hint, txt_top_hint2, txt_bot_hint, txt_bot_hint2;
+static C2D_Text txt_paused, txt_paused2, txt_paused3, txt_paused4, txt_paused5;
+
+static void text_once(C2D_Text *t, const char *s)
+{
+   C2D_TextParse(t, static_buf, s);
+   C2D_TextOptimize(t);
+}
+
+/* ---------- Picture filter ---------- */
+/* As in the GB runner (sharp bilinear: scale up by a whole number with sharp
+ * pixels into a 512x512 VRAM texture, then fit with bilinear). The
+ * WonderSwan's 224 pixels at 3x would be 672: past the 512 texture, so 2x
+ * (mGBA's "pixelated" step); 2x of 224x144 is 448x288. */
+enum { FILTER_SHARP2, FILTER_NEAREST, FILTER_BILINEAR, FILTER_INTEGER, FILTER_COUNT };
+static const char *filter_names[FILTER_COUNT] = {
+   "Sharp bilinear 2x", "Nearest (sharp pixels)",
+   "Bilinear (smooth)", "Integer 1x (small, perfect pixels)" };
+static const char *filter_keys[FILTER_COUNT] = { "sharp2", "nearest", "bilinear", "integer" };
+static int filter_mode = FILTER_SHARP2;
+static C3D_Tex pre_tex;
+static C3D_RenderTarget *pre_target;
+static C2D_Text txt_filter[FILTER_COUNT];
+static u64 filter_shown_at;
+
+static int filter_prescale(void)
+{
+   if (!pre_target || filter_mode != FILTER_SHARP2)
+      return 0;
+   return 2;
+}
+
+static void filter_apply(void)
+{
+   GPU_TEXTURE_FILTER_PARAM f = filter_mode == FILTER_BILINEAR ? GPU_LINEAR : GPU_NEAREST;
+   C3D_TexSetFilter(&game_tex, f, f);
+}
+
+static void filter_init(void)
+{
+   if (C3D_TexInitVRAM(&pre_tex, 512, 512, GPU_RGBA8))
+   {
+      C3D_TexSetFilter(&pre_tex, GPU_LINEAR, GPU_LINEAR);
+      C3D_TexSetWrap(&pre_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+      pre_target = C3D_RenderTargetCreateFromTex(&pre_tex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH16);
+   }
+   C3D_TexSetWrap(&game_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+   filter_apply();
+}
+
+static void filter_save(void)
+{
+   char p[300], t[16];
+   snprintf(p, sizeof(p), "%s/filter.txt", game_dir);
+   snprintf(t, sizeof(t), "%s\n", filter_keys[filter_mode]);
+   write_small_file(p, t);
+}
+
+static void filter_load(void)
+{
+   char p[300], w[16];
+   FILE *f;
+   int m;
+   snprintf(p, sizeof(p), "%s/filter.txt", game_dir);
+   if ((f = fopen(p, "r")))
+   {
+      if (fscanf(f, "%15s", w) == 1)
+         for (m = 0; m < FILTER_COUNT; m++)
+            if (!strcmp(w, filter_keys[m]))
+               filter_mode = m;
+      fclose(f);
+   }
+}
+
+static void filter_step(int dir)
+{
+   filter_mode = (filter_mode + dir + FILTER_COUNT) % FILTER_COUNT;
+   filter_apply();
+   filter_save();
+   filter_shown_at = osGetTime();
+}
+
+static void prescale_draw(void)
+{
+   int k = filter_prescale();
+   C2D_Image img = { &game_tex, &game_sub };
+   if (!k)
+      return;
+   C2D_TargetClear(pre_target, C2D_Color32(0, 0, 0, 255));
+   C2D_SceneBegin(pre_target);
+   C2D_DrawImageAt(img, 0.0f, 0.0f, 0.5f, NULL, (float)k, (float)k);
+}
+
+/* As big as fits the screen, aspect ratio kept (the WonderSwan's pixels are
+ * square). Horizontal on the top screen: 1.67x, 373x240; on the bottom
+ * screen the width limits it: 1.43x, 320x206. Vertical: 1.07x, 154x240. */
+static void game_size(int screen_w, float *w, float *h)
+{
+   float sx = (float)screen_w / game_w, sy = (float)SCR_H / game_h;
+   float s = sx < sy ? sx : sy;
+   if (filter_mode == FILTER_INTEGER)
+      s = (float)(int)s < 1.0f ? 1.0f : (float)(int)s;
+   *w = game_w * s;
+   *h = game_h * s;
+}
+
+static void draw_game(int screen_w, float offset)
+{
+   C2D_Image img;
+   Tex3DS_SubTexture pre_sub;
+   float w, h;
+   int k = filter_prescale();
+   game_size(screen_w, &w, &h);
+   if (offset <= -SCR_H || offset >= SCR_H)
+      return;
+   if (!k)
+   {
+      img.tex = &game_tex;
+      img.subtex = &game_sub;
+      C2D_DrawImageAt(img, (screen_w - w) / 2.0f, (SCR_H - h) / 2.0f + offset, 0.5f,
+            NULL, w / game_w, h / game_h);
+      return;
+   }
+   pre_sub.width  = game_w * k;
+   pre_sub.height = game_h * k;
+   pre_sub.left   = 0.0f;
+   pre_sub.top    = 1.0f;
+   pre_sub.right  = game_w * k / 512.0f;
+   pre_sub.bottom = 1.0f - game_h * k / 512.0f;
+   img.tex    = &pre_tex;
+   img.subtex = &pre_sub;
+   C2D_DrawImageAt(img, (screen_w - w) / 2.0f, (SCR_H - h) / 2.0f + offset, 0.5f,
+         NULL, w / (game_w * k), h / (game_h * k));
+}
+
+static void draw_centered(const C2D_Text *t, float x, float y, float size, u32 color)
+{
+   C2D_DrawText(t, C2D_WithColor | C2D_AlignCenter, x, y, 0.6f, size, size, color);
+}
+
+/* Waiting for the screen's refresh: if one already went by while the
+ * emulator ran, don't wait (GB runner 0.1.4, as RetroArch's 3DS driver) */
+static u32 vbl_last;
+static bool wait_vsync(void)
+{
+   u32 now = C3D_FrameCounter(0);
+   bool late = now != vbl_last;
+   if (!late)
+      while (C3D_FrameCounter(0) == now)
+         gspWaitForAnyEvent();
+   vbl_last = C3D_FrameCounter(0);
+   return late;
+}
+
+static void draw_frame(bool paused)
+{
+   static char shown_line[200];
+   static C2D_Text txt_diag;
+   u32 white = C2D_Color32(240, 240, 240, 255);
+   u32 dim   = C2D_Color32(140, 145, 155, 255);
+   bool sliding = slide > 0.0f && slide < 1.0f;
+
+   if (strcmp(shown_line, diag_line))
+   {
+      snprintf(shown_line, sizeof(shown_line), "%s", diag_line);
+      C2D_TextBufClear(text_buf);
+      C2D_TextParse(&txt_diag, text_buf, shown_line);
+      C2D_TextOptimize(&txt_diag);
+   }
+
+   if (wait_vsync() && !paused)
+   {
+      late_count++;
+      frame_events |= EV_LATE;
+   }
+   C3D_FrameBegin(0);
+   prescale_draw();
+
+   C2D_TargetClear(top_target, C2D_Color32(0, 0, 0, 255));
+   C2D_SceneBegin(top_target);
+   if (paused && game_on_bottom && !sliding)
+      draw_game(TOP_W, 0.0f);
+   else
+      draw_game(TOP_W, slide * SCR_H);
+   if (!paused && slide >= 1.0f)
+   {
+      draw_centered(&txt_top_hint, TOP_W / 2.0f, 100, 0.6f, dim);
+      draw_centered(&txt_top_hint2, TOP_W / 2.0f, 125, 0.5f, dim);
+   }
+   if (show_fps && shown_line[0])
+   {
+      C2D_DrawRectSolid(0, 0, 0.55f, TOP_W, 30, C2D_Color32(0, 0, 0, 170));
+      C2D_DrawText(&txt_diag, C2D_WithColor, 4, 1, 0.6f, 0.45f, 0.45f, white);
+   }
+   if (mode_shown_at && osGetTime() - mode_shown_at < 3000)
+   {
+      C2D_DrawRectSolid(0, SCR_H - 52, 0.55f, TOP_W, 26, C2D_Color32(0, 0, 0, 190));
+      draw_centered(&txt_pal, TOP_W / 2.0f, SCR_H - 48, 0.5f, white);
+   }
+   if (filter_shown_at && osGetTime() - filter_shown_at < 2000)
+   {
+      C2D_DrawRectSolid(0, SCR_H - 26, 0.55f, TOP_W, 26, C2D_Color32(0, 0, 0, 190));
+      draw_centered(&txt_filter[filter_mode], TOP_W / 2.0f, SCR_H - 22, 0.5f, white);
+   }
+
+   C2D_TargetClear(bot_target, C2D_Color32(0, 0, 0, 255));
+   C2D_SceneBegin(bot_target);
+   if (paused)
+   {
+      draw_centered(&txt_running, BOT_W / 2.0f, 6, 0.45f, white);
+      draw_centered(&txt_header, BOT_W / 2.0f, 24, 0.4f, dim);
+      draw_centered(&txt_pal, BOT_W / 2.0f, 46, 0.45f, white);
+      draw_centered(&txt_paused, BOT_W / 2.0f, 80, 0.8f, white);
+      draw_centered(&txt_paused2, BOT_W / 2.0f, 120, 0.5f, dim);
+      draw_centered(&txt_paused3, BOT_W / 2.0f, 145, 0.5f, dim);
+      draw_centered(&txt_paused5, BOT_W / 2.0f, 170, 0.45f, dim);
+      draw_centered(&txt_paused4, BOT_W / 2.0f, 205, 0.45f, dim);
+   }
+   else
+   {
+      draw_game(BOT_W, (slide - 1.0f) * SCR_H);
+      if (slide <= 0.0f)
+      {
+         draw_centered(&txt_bot_hint, BOT_W / 2.0f, 95, 0.6f, dim);
+         draw_centered(&txt_bot_hint2, BOT_W / 2.0f, 120, 0.5f, dim);
+      }
+   }
+   C3D_FrameEnd(0);
+}
+
+/* ---------- Input ---------- */
+/* What the core reads (its update_input, "auto" key map):
+ *  horizontal: X pad = D-pad (or Circle Pad); Y pad = L (left), R (right),
+ *              R2 (up), L2 (down); A, B, START
+ *  vertical:   Y pad = D-pad; X pad = Y (up), X (right), A (down), B (left);
+ *              WonderSwan A = L, B = R
+ * The old 3DS has no ZL/ZR (L2/R2), so 3DS X also sends R2 (Y pad up) and
+ * 3DS Y also sends L2 (Y pad down); in a horizontal game the core doesn't read
+ * the X and Y ids, and in a vertical one it doesn't read L2/R2, so nothing
+ * is pressed twice. ZL/ZR (New 3DS) send L2/R2 too. SELECT turns the screen.
+ * L and R are WonderSwan buttons here, so the picture filter moved to L/R
+ * while paused. */
+static u32 read_pad(u32 held)
+{
+   u32 m = 0;
+   if (held & KEY_A)      m |= 1 << RETRO_DEVICE_ID_JOYPAD_A;
+   if (held & KEY_B)      m |= 1 << RETRO_DEVICE_ID_JOYPAD_B;
+   if (held & KEY_X)      m |= (1 << RETRO_DEVICE_ID_JOYPAD_X) | (1 << RETRO_DEVICE_ID_JOYPAD_R2);
+   if (held & KEY_Y)      m |= (1 << RETRO_DEVICE_ID_JOYPAD_Y) | (1 << RETRO_DEVICE_ID_JOYPAD_L2);
+   if (held & KEY_L)      m |= 1 << RETRO_DEVICE_ID_JOYPAD_L;
+   if (held & KEY_R)      m |= 1 << RETRO_DEVICE_ID_JOYPAD_R;
+   if (held & KEY_ZL)     m |= 1 << RETRO_DEVICE_ID_JOYPAD_L2;
+   if (held & KEY_ZR)     m |= 1 << RETRO_DEVICE_ID_JOYPAD_R2;
+   if (held & KEY_SELECT) m |= 1 << RETRO_DEVICE_ID_JOYPAD_SELECT;
+   if (held & KEY_START)  m |= 1 << RETRO_DEVICE_ID_JOYPAD_START;
+   if (held & KEY_UP)     m |= 1 << RETRO_DEVICE_ID_JOYPAD_UP;
+   if (held & KEY_DOWN)   m |= 1 << RETRO_DEVICE_ID_JOYPAD_DOWN;
+   if (held & KEY_LEFT)   m |= 1 << RETRO_DEVICE_ID_JOYPAD_LEFT;
+   if (held & KEY_RIGHT)  m |= 1 << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+   return m;
+}
+
+enum { GESTURE_NONE, GESTURE_TAP, GESTURE_UP, GESTURE_DOWN };
+static int gesture_update(bool touching, int ty)
+{
+   static bool down;
+   static int y0, y1;
+   if (touching)
+   {
+      if (!down)
+      {
+         down = true;
+         y0 = ty;
+      }
+      y1 = ty;
+      return GESTURE_NONE;
+   }
+   if (!down)
+      return GESTURE_NONE;
+   down = false;
+   if (y1 - y0 <= -50) return GESTURE_UP;
+   if (y1 - y0 >= 50)  return GESTURE_DOWN;
+   return GESTURE_TAP;
+}
+
+/* ---------- Palette and header texts ---------- */
+static void mode_texts(void)
+{
+   char a[100], b[120], c[100];
+   snprintf(a, sizeof(a), "%s game, %s", hdr_color ? "WonderSwan Color" : "WonderSwan (black and white)",
+         rotation ? "screen vertical" : "screen horizontal");
+   snprintf(b, sizeof(b), "ROM header: %s, %s, save type 0x%02X", hdr_color ? "colour" : "mono",
+         hdr_vertical ? "vertical" : "horizontal", hdr_save);
+   if (hdr_color)
+      snprintf(c, sizeof(c), "Colour game: its own colours (no palette)");
+   else
+      snprintf(c, sizeof(c), "A: palette, now %s (%d of %d)", pal_names[palette], palette + 1, PAL_COUNT);
+   C2D_TextBufClear(mode_buf);
+   C2D_TextParse(&txt_running, mode_buf, a);
+   C2D_TextParse(&txt_header, mode_buf, b);
+   C2D_TextParse(&txt_pal, mode_buf, c);
+   C2D_TextOptimize(&txt_running);
+   C2D_TextOptimize(&txt_header);
+   C2D_TextOptimize(&txt_pal);
+}
+
+static void palette_load(void)
+{
+   char p[300], w[32];
+   FILE *f;
+   int m;
+   snprintf(p, sizeof(p), "%s/palette.txt", game_dir);
+   if ((f = fopen(p, "r")))
+   {
+      if (fscanf(f, "%31s", w) == 1)
+         for (m = 0; m < PAL_COUNT; m++)
+            if (!strcmp(w, pal_keys[m]))
+               palette = m;
+      fclose(f);
+   }
+}
+
+/* A while paused: the next palette. The core applies it on its next frame
+ * (check_variables -> WSwan_SetMonoPalette, read per line while drawing). */
+static void palette_step(int dir)
+{
+   char p[300], t[40];
+   palette = (palette + dir + PAL_COUNT) % PAL_COUNT;
+   options_changed = true;
+   snprintf(p, sizeof(p), "%s/palette.txt", game_dir);
+   snprintf(t, sizeof(t), "%s\n", pal_keys[palette]);
+   write_small_file(p, t);
+   mode_texts();
+   mode_shown_at = osGetTime();
+   dlog("palette: %s", pal_keys[palette]);
+}
+
+/* ---------- Start and main loop ---------- */
+static void fail(const char *msg)
+{
+   C2D_Text a, b;
+   dlog("ERROR shown: %s", msg);
+   log_flush();
+   C2D_TextBufClear(text_buf);
+   C2D_TextParse(&a, text_buf, msg);
+   C2D_TextParse(&b, text_buf, "Press START to close");
+   while (aptMainLoop())
+   {
+      hidScanInput();
+      if (hidKeysDown() & KEY_START)
+         break;
+      C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+      C2D_TargetClear(top_target, C2D_Color32(0, 0, 0, 255));
+      C2D_SceneBegin(top_target);
+      draw_centered(&a, TOP_W / 2.0f, 100, 0.6f, C2D_Color32(240, 240, 240, 255));
+      draw_centered(&b, TOP_W / 2.0f, 130, 0.5f, C2D_Color32(140, 145, 155, 255));
+      C2D_TargetClear(bot_target, C2D_Color32(0, 0, 0, 255));
+      C3D_FrameEnd(0);
+   }
+}
+
+/* One screen refresh's worth of emulation: every whole frame owed, the last
+ * one drawn. At most 2 (if we fell further behind, the rest is let go: the
+ * game slows down rather than piling up work). */
+static void run_frames(void)
+{
+   int n, i;
+   frames_due += core_fps / SCREEN_HZ;
+   n = (int)frames_due;
+   if (n > 2)
+   {
+      behind_count++;
+      frames_due = 2.0;
+      n = 2;
+   }
+   frames_due -= n;
+   for (i = 0; i < n; i++)
+   {
+      bool hidden = i < n - 1;
+      u64 t0 = svcGetSystemTick(), dt;
+      if (buf_status_cb)
+         buf_status_cb(true, 50, hidden); /* "sound about to run out" = skip drawing */
+      retro_run();
+      dt = svcGetSystemTick() - t0;
+      emu_ticks_sec += dt;
+      if (hidden)
+      {
+         emu_ticks_hidden += dt;
+         hidden_frames_sec++;
+      }
+      else
+         emu_ticks_shown += dt;
+      emu_frames_sec++;
+      if (!rotate_settled)
+      {
+         /* The start's turn (from the header) is done: SELECT turns it from now on */
+         rotate_settled  = true;
+         opt_rotate      = "manual";
+         options_changed = true;
+         mode_texts();
+      }
+   }
+}
+
+int main(void)
+{
+   void *rom = NULL;
+   size_t rom_len;
+   u64 tid = 0;
+   bool paused = false;
+   unsigned last_rotation = 0;
+   FILE *f;
+   struct retro_game_info game_info;
+
+   gfxInitDefault();
+   osSetSpeedupEnable(true);
+   romfsInit();
+   C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+   C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+   C2D_Prepare();
+   top_target = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+   bot_target = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+   text_buf   = C2D_TextBufNew(256);
+   static_buf = C2D_TextBufNew(768);
+   mode_buf   = C2D_TextBufNew(256);
+   text_once(&txt_top_hint,  "Swipe up on the bottom screen to play up here");
+   text_once(&txt_top_hint2, "Tap the bottom screen to pause");
+   text_once(&txt_bot_hint,  "Swipe down to play on this screen");
+   text_once(&txt_bot_hint2, "Tap to pause");
+   text_once(&txt_paused,    "Paused");
+   text_once(&txt_paused2,   "Tap to carry on");
+   text_once(&txt_paused3,   "START + SELECT: save and quit");
+   text_once(&txt_paused5,   "L / R: picture filter.  SELECT in game: turn screen");
+   text_once(&txt_paused4,   "Debug log: sdmc:/3ds/vckit/debug.txt");
+   {
+      int i;
+      char line[80];
+      for (i = 0; i < FILTER_COUNT; i++)
+      {
+         snprintf(line, sizeof(line), "Filter: %s   (L / R while paused)", filter_names[i]);
+         text_once(&txt_filter[i], line);
+      }
+   }
+
+   C3D_TexInit(&game_tex, 256, 256, GPU_RGB565);
+   C3D_TexSetFilter(&game_tex, GPU_NEAREST, GPU_NEAREST);
+   filter_init();
+   game_linear = (u16*)linearAlloc(256 * 256 * 2);
+   memset(game_linear, 0, 256 * 256 * 2);
+   game_sub.width = 224; game_sub.height = 144;
+   game_sub.top = 1.0f; game_sub.right = 224 / 256.0f; game_sub.bottom = 1.0f - 144 / 256.0f;
+
+   log_open();
+   {
+      bool n3ds = false;
+      time_t now = time(NULL);
+      struct tm *tm = gmtime(&now);
+      APT_CheckNew3DS(&n3ds);
+      dlog("VCkit WonderSwan runner %s, %s, clock %04d-%02d-%02d %02d:%02d", VCKIT_VERSION,
+            n3ds ? "New 3DS" : "old 3DS", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+            tm->tm_hour, tm->tm_min);
+      log_flush();
+   }
+
+   if (!find_game())
+   {
+      fail("No WonderSwan game found (romfs:/vckit/ or sdmc:/vckit-test/)");
+      goto out;
+   }
+   snprintf(save_path, sizeof(save_path), "%s/%s.srm", SAVE_DIR, game_name);
+   APT_GetProgramID(&tid);
+   snprintf(game_dir, sizeof(game_dir), "sdmc:/3ds/vckit/%016llX", (unsigned long long)tid);
+   mkdirs(game_dir);
+   dlog("game: %s", game_path);
+   dlog("title ID %016llX, settings in %s", (unsigned long long)tid, game_dir);
+   {
+      char p[300], c = 0;
+      snprintf(p, sizeof(p), "%s/screen.txt", game_dir);
+      if ((f = fopen(p, "r")))
+      {
+         if (fread(&c, 1, 1, f) == 1 && c == 'b')
+            game_on_bottom = 1;
+         fclose(f);
+      }
+      slide = slide_from = slide_to = game_on_bottom ? 1.0f : 0.0f;
+   }
+
+   if (!(rom = read_whole(game_path, &rom_len)) || rom_len < 65536)
+   {
+      fail(rom ? "This file is too small to be a WonderSwan game" : "Couldn't read the game file");
+      goto out;
+   }
+   {
+      const u8 *h = (const u8*)rom + rom_len - 10;
+      hdr_color    = h[1] & 1;
+      hdr_vertical = h[6] & 1;
+      hdr_save     = h[5];
+      dlog("header: publisher 0x%02X, %s, game 0x%02X, save type 0x%02X, flags 0x%02X (%s)",
+            h[0], hdr_color ? "colour" : "mono", h[2], h[5], h[6], hdr_vertical ? "vertical" : "horizontal");
+   }
+   opt_rotate = hdr_vertical ? "portrait" : "landscape";
+   palette_load();
+
+   retro_set_environment(environment);
+   retro_set_video_refresh(video_refresh);
+   retro_set_audio_sample(audio_sample);
+   retro_set_audio_sample_batch(audio_batch);
+   retro_set_input_poll(input_poll);
+   retro_set_input_state(input_state);
+   retro_init();
+
+   memset(&game_info, 0, sizeof(game_info));
+   game_info.path = game_path;
+   game_info.data = rom;
+   game_info.size = rom_len;
+   if (!retro_load_game(&game_info))
+   {
+      fail("The emulator couldn't start this game");
+      goto out;
+   }
+   last_rotation = rotation;
+   mode_texts();
+   {
+      struct retro_system_info si;
+      struct retro_system_av_info av;
+      retro_get_system_info(&si);
+      retro_get_system_av_info(&av);
+      dlog("core: %s %s, rom %u bytes, built with -%s%s", si.library_name, si.library_version,
+            (unsigned)rom_len, CORE_OPT,
+#ifdef CORE_LTO
+            " + link-time optimisation"
+#else
+            ""
+#endif
+            );
+      dlog("core picture %ux%u at %.4f fps, sound %.0f Hz; frame skip for hidden frames: %s",
+            av.geometry.base_width, av.geometry.base_height, av.timing.fps, av.timing.sample_rate,
+            buf_status_cb ? "on" : "OFF (the core didn't ask)");
+   }
+   saves_load();
+   io_save_len_max = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+   if (io_save_len_max)
+      io_save_copy = (u8*)malloc(io_save_len_max);
+   io_start();
+   dlog("background writer: %s", io_thread ? "on" : "FAILED to start (writing in the game thread)");
+   audio_init();
+   dlog("sound: %s, played at %.1f Hz; %.4f WonderSwan frames per screen refresh",
+         audio_ok ? "on" : "OFF", audio_base_rate, core_fps / SCREEN_HZ);
+   filter_load();
+   filter_apply();
+   filter_shown_at = osGetTime();
+   dlog("filter: %s%s", filter_names[filter_mode],
+         pre_target ? "" : " (no VRAM for the sharp bilinear picture: those modes fall back to nearest)");
+   dlog("palette: %s%s", pal_keys[palette], hdr_color ? " (colour game: not used)" : "");
+   dlog("game on the %s screen; running", game_on_bottom ? "bottom" : "top");
+   log_flush();
+   diag_t0 = osGetTime();
+
+   while (aptMainLoop() && !quit_requested)
+   {
+      u32 held, down;
+      touchPosition touch;
+      u64 t_start = svcGetSystemTick(), t_core;
+
+      hidScanInput();
+      held = hidKeysHeld();
+      down = hidKeysDown();
+      hidTouchRead(&touch);
+
+      switch (gesture_update((held & KEY_TOUCH) != 0, touch.py))
+      {
+         case GESTURE_TAP:
+            paused = !paused;
+            if (audio_ok)
+               ndspChnSetPaused(0, paused);
+            dlog(paused ? "paused" : "resumed");
+            loop_prev = 0;
+            frames_due = 0.0;
+            break;
+         case GESTURE_DOWN: if (!paused) { move_game(1); dlog("swipe: game to the bottom screen"); } break;
+         case GESTURE_UP:   if (!paused) { move_game(0); dlog("swipe: game to the top screen"); } break;
+         default: break;
+      }
+      if (held & KEY_TOUCH)
+         frame_events |= EV_TOUCH;
+      if (slide > 0.0f && slide < 1.0f)
+         frame_events |= EV_SLIDE;
+      if (paused && (down & (KEY_L | KEY_R)))
+      {
+         filter_step(down & KEY_R ? 1 : -1);
+         dlog("filter: %s", filter_names[filter_mode]);
+      }
+      if (paused && !hdr_color && (down & (KEY_A | KEY_B)))
+         palette_step(down & KEY_A ? 1 : -1);
+      if (paused && (held & KEY_START) && (held & KEY_SELECT))
+      {
+         quit_requested = true;
+         dlog("quit (START + SELECT)");
+      }
+
+      if (!paused)
+      {
+         pad_mask = read_pad(held);
+         run_frames();
+         if (rotation != last_rotation)
+         {
+            last_rotation = rotation;
+            mode_texts();
+         }
+      }
+      t_core = svcGetSystemTick();
+      if (!paused)
+      {
+         audio_push();
+         if (++fps_frames % 600 == 0)
+         {
+            saves_write(false);
+            frame_events |= EV_SAVE;
+         }
+         if (fps_frames % 300 == 150)
+         {
+            log_flush_async();
+            frame_events |= EV_LOG;
+         }
+      }
+      {
+         static int save_seen, log_seen;
+         if (io_save_done != save_seen)
+         {
+            save_seen = io_save_done;
+            dlog("save written in the background (%u bytes): %s, took %.1f ms",
+                  (unsigned)io_save_len, io_save_ok ? "ok" : "FAILED", io_save_ms);
+         }
+         if (io_log_done != log_seen)
+         {
+            log_seen = io_log_done;
+            if (io_log_ms > 2.0f)
+               dlog("log written in the background, took %.1f ms", io_log_ms);
+         }
+      }
+      slide_update();
+      diag_frame(t_start, t_core, svcGetSystemTick());
+      {
+         u64 t_draw = svcGetSystemTick();
+         float wait;
+         draw_frame(paused);
+         wait = (svcGetSystemTick() - t_draw) / TICKS_PER_MS;
+         wait_sum += wait;
+         if (wait > wait_max) wait_max = wait;
+         last_frame.wait   = wait;
+         last_frame.events = frame_events;
+         frame_events      = 0;
+      }
+   }
+   if (!quit_requested)
+      dlog("closed from the HOME menu or power button");
+
+   io_stop();
+   if (rec_buf && (rec_pos || rec_wrapped))
+   {
+      FILE *w = fopen(LOG_DIR "/sound-last20s.wav", "wb");
+      if (w)
+      {
+         u32 n = (u32)(rec_wrapped ? rec_frames : rec_pos), rate = rec_rate, bytes = n * 4;
+         u8 h[44];
+         memcpy(h, "RIFF", 4);
+         *(u32*)(h + 4) = 36 + bytes;
+         memcpy(h + 8, "WAVEfmt ", 8);
+         *(u32*)(h + 16) = 16;
+         *(u16*)(h + 20) = 1;
+         *(u16*)(h + 22) = 2;
+         *(u32*)(h + 24) = rate;
+         *(u32*)(h + 28) = rate * 4;
+         *(u16*)(h + 32) = 4;
+         *(u16*)(h + 34) = 16;
+         memcpy(h + 36, "data", 4);
+         *(u32*)(h + 40) = bytes;
+         fwrite(h, 1, 44, w);
+         if (rec_wrapped)
+            fwrite(rec_buf + rec_pos * 2, 4, rec_frames - rec_pos, w);
+         fwrite(rec_buf, 4, rec_pos, w);
+         fclose(w);
+         dlog("sound recording saved: %s (%u frames)", LOG_DIR "/sound-last20s.wav", (unsigned)n);
+      }
+   }
+   free(rec_buf);
+   log_flush();
+   saves_write(true);
+   retro_unload_game();
+   retro_deinit();
+   if (audio_ok)
+      ndspExit();
+out:
+   dlog("end");
+   log_close();
+   free(rom);
+   free(io_save_copy);
+   C2D_TextBufDelete(text_buf);
+   C2D_TextBufDelete(static_buf);
+   C2D_TextBufDelete(mode_buf);
+   if (pre_target)
+      C3D_RenderTargetDelete(pre_target);
+   if (pre_tex.data)
+      C3D_TexDelete(&pre_tex);
+   C2D_Fini();
+   C3D_Fini();
+   romfsExit();
+   gfxExit();
+   return 0;
+}

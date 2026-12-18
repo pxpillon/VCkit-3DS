@@ -1,0 +1,59 @@
+# Research notes (2026-12-18)
+
+What already exists, and how each VCkit piece is normally done.
+
+## Prior art
+
+| Tool | What it does | Runs on | Notes |
+|---|---|---|---|
+| NSUI (New Super Ultimate Injector), Asdolo | NES/SNES/GB/GBC/GBA/MD/GG/PCE → CIA | Windows only | Last update beta 28 (2020-08-20). Folded in the older "Ultimate … Injector/Forwarder Maker" tools. |
+| Ultimate SNES / GEN-MD Forwarder Maker, Asdolo | Packs a ROM into a RetroArch fork's RomFS | Windows | Same idea as VCkit: emulator reads the ROM from RomFS instead of the SD card. Uses RetroArch cores. |
+| PS1 Forwarder Creator, Sakitoshi | RetroArch PCSX-ReARMed forwarders | Windows | N3DS-leaning. |
+| Forwarder3-DS, RocketRobz | DS forwarders, built on the 3DS | 3DS | Last update 2021-10-11. Relevant for the DS forwarder phase. |
+| cia3ds-android | Decrypts .cia/.3ds on Android | Android | Not an injector, but proves makerom builds and runs on Android. MIT. |
+| SocketPunch | Send/install CIAs to FBI | Desktop + Android alpha | Transfer only. |
+| qr-lan-share, RetroNAS QR scripts | Serve CIAs on LAN + QR for FBI | PC | Same send method as VCkit. One QR per file. |
+
+**No Android injector/forwarder builder was found.** VCkit fills a real gap.
+
+## Decisions checked against prior art
+
+- **Standalone Snes9x 3DS instead of a RetroArch fork:** the existing forwarder makers use RetroArch.
+  Snes9x 3DS (bubble2k16 / matbo87 fork) is the faster o3ds option and is what most people recommend there.
+  SuperFX games (e.g. Yoshi's Island) are slow on o3ds with both. Keep standalone.
+- **makerom on Android:** cia3ds-android links makerom *into* its JNI library and calls `makerom_main`.
+  VCkit instead runs makerom as its own process from the app's native library folder.
+  Both are valid. Ours keeps a makerom crash or `exit()` from taking down the app. Keep, verify on device.
+- **Sending:** FBI "Receive URLs over the network" listens on port 5000 (confirmed by pyFBI, PC FBI Server).
+  QR tools make one code per file, so batch sends should use Receive URLs.
+
+## HOME Menu icon cache (open)
+
+- HOME Menu caches icons in its SD extdata (`Cache.dat` index + `CacheD.dat` bitmaps, ~360 slots).
+  It locks them while running.
+- **No source confirms that a version bump refreshes a cached icon.** VCkit 0.3+ bumps the version anyway.
+  It is harmless, but treat it as a guess until tested.
+- Known working fix: the **Cthulhu** homebrew app, "Update HOME Menu icon cache" (replaces outdated entries) or clear + reboot.
+  Clearing can remove sdiconhax (old menuhax). Not relevant on modern Luma.
+- Options for VCkit: tell users to run Cthulhu after updating an icon, or have the 3DS companion app do the same thing.
+
+## App signing (Android)
+
+- Android refuses updates signed with a different key ("App not installed").
+- Standard practice: one long-lived keystore (25+ years), backed up offline, given to CI through
+  encrypted secrets (base64 keystore + passwords), never committed in plain form.
+- Current VCkit APKs use a debug key that exists only in one cloud session. This must be replaced before
+  more people install it.
+
+## Sources
+
+- NSUI: https://www.gamebrew.org/wiki/New_Super_Ultimate_Injector_3DS
+- Forwarder makers: https://gbatemp.net/threads/release-ultimate-gen-md-forwarder-maker-for-3ds.454972/ , https://gamebrew.org/wiki/Ultimate_SNES_Forwarder_Maker_3DS , https://gamebrew.org/wiki/PS1_Forwarder_Creator_3DS
+- Forwarder3-DS: https://www.gamebrew.org/wiki/Forwarder3-DS
+- cia3ds-android: https://github.com/Hinoaaaaaf212/cia3ds-android
+- SocketPunch / injector list: https://www.gamebrew.org/wiki/List_of_3DS_PC_utilities
+- FBI network install: https://gamebrew.org/wiki/PC_FBI_Server_3DS , https://github.com/XIAZY/pyFBI/
+- QR tools: https://github.com/retronas/retronas/wiki/3DS-QR-codes , https://awesome.ecosyste.ms/projects/github.com%2Ffoofootheguy%2Fqr-lan-share
+- Snes9x 3DS on o3ds: https://gamebrew.org/wiki/SNES9x_3DS , https://github.com/matbo87/snes9x_3ds
+- Icon cache: https://3dbrew.org/wiki/Special:MobileDiff/8040 , https://gamebrew.org/wiki/Cthulhu_3DS , https://gbatemp.net/threads/tutorial-clear-3ds-icon-cache-useful-for-universal-inject-generator-users.427993/
+- App signing: https://developer.android.com/studio/publish/app-signing , https://bitrise.io/guides/android-keystore , https://dev.to/supersuman/build-and-sign-android-apps-using-github-actions-54j

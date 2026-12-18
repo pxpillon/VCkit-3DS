@@ -1,14 +1,59 @@
+diff --git a/frontend/drivers/platform_ctr.c b/frontend/drivers/platform_ctr.c
+index 2dbdfb9..c00b63f 100644
+--- a/frontend/drivers/platform_ctr.c
++++ b/frontend/drivers/platform_ctr.c
+@@ -140,6 +140,16 @@ static void frontend_ctr_get_env(int* argc, char* argv[],
+                       "temp", sizeof(g_defaults.dirs[DEFAULT_DIR_CACHE]));
+    fill_pathname_join(g_defaults.path_config, g_defaults.dirs[DEFAULT_DIR_PORT],
+                       FILE_PATH_MAIN_CONFIG, sizeof(g_defaults.path_config));
++#ifndef IS_SALAMANDER
++   {
++      /* VCkit: a game CIA keeps its settings apart from a RetroArch already
++       * on the SD card (-c can't be used: RetroArch puts this default back). */
++      extern bool vckit_booting;
++      if (vckit_booting)
++         strlcpy(g_defaults.path_config, "sdmc:/retroarch/vckit.cfg",
++               sizeof(g_defaults.path_config));
++   }
++#endif
+    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS], g_defaults.dirs[DEFAULT_DIR_ASSETS],
+                       "ctr", sizeof(g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS]));
+ 
 diff --git a/os/ctr/ctr_system.c b/os/ctr/ctr_system.c
-index 73056cc..8eb11bb 100644
+index 73056cc..436d890 100644
 --- a/os/ctr/ctr_system.c
 +++ b/os/ctr/ctr_system.c
-@@ -198,6 +198,35 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
+@@ -198,6 +198,62 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
  	return cmdbuf[1];
  }
  
 +#include <dirent.h>
++#include <sys/stat.h>
 +#include <strings.h>
 +#include <3ds/romfs.h>
++
++/* VCkit: true when this CIA boots its own game (platform_ctr.c then uses
++ * VCkit's own settings file). */
++bool vckit_booting = false;
++
++/* VCkit: first start of any VCkit Game Boy game: settings that suit the old
++ * 3DS. RetroArch fills in everything else and keeps the file. */
++static void vckit_seed_config(void)
++{
++   FILE *f = fopen("sdmc:/retroarch/vckit.cfg", "r");
++   if (f)
++   {
++      fclose(f);
++      return;
++   }
++   mkdir("sdmc:/retroarch", 0777);
++   f = fopen("sdmc:/retroarch/vckit.cfg", "w");
++   if (!f)
++      return;
++   /* The best-sounding resampler ("sinc") costs too much CPU on the old 3DS. */
++   fputs("audio_resampler = \"cc\"\n", f);
++   fclose(f);
++}
 +
 +/* VCkit: finds the ROM in romfs:/vckit/ (anything but the save import files). */
 +static bool vckit_find_game(char *out, size_t len)
@@ -16,11 +61,14 @@ index 73056cc..8eb11bb 100644
 +   DIR *dir;
 +   struct dirent *ent;
 +   bool found = false;
-+   if (R_FAILED(romfsInit()))
-+      return false;
-+   dir = opendir("romfs:/vckit");
-+   if (!dir)
-+      return false;
++   const char *folder = "romfs:/vckit";
++   if (R_FAILED(romfsInit()) || !(dir = opendir(folder)))
++   {
++      /* Test builds carry no ROM: take the first game in sdmc:/vckit-test/. */
++      folder = "sdmc:/vckit-test";
++      if (!(dir = opendir(folder)))
++         return false;
++   }
 +   while (!found && (ent = readdir(dir)))
 +   {
 +      const char *dot = strrchr(ent->d_name, '.');
@@ -28,7 +76,7 @@ index 73056cc..8eb11bb 100644
 +         continue;
 +      if (!strcasecmp(dot, ".srm") || !strcasecmp(dot, ".txt"))
 +         continue;
-+      snprintf(out, len, "romfs:/vckit/%s", ent->d_name);
++      snprintf(out, len, "%s/%s", folder, ent->d_name);
 +      found = true;
 +   }
 +   closedir(dir);
@@ -38,7 +86,7 @@ index 73056cc..8eb11bb 100644
  void __system_initArgv(void)
  {
     int i;
-@@ -235,9 +264,17 @@ void __system_initArgv(void)
+@@ -235,9 +291,19 @@ void __system_initArgv(void)
     }
     else
     {
@@ -53,6 +101,8 @@ index 73056cc..8eb11bb 100644
 +      {
 +         __system_argv[1] = vckit_game;
 +         __system_argc    = 2;
++         vckit_booting    = true;
++         vckit_seed_config();
 +      }
     }
     __system_argv[__system_argc] = NULL;

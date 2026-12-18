@@ -300,8 +300,16 @@ Gambatte has no standalone 3DS app, so each game CIA is RetroArch with only the 
 - `proof/gambatte/vckit-autoboot.patch` (in RetroArch's `os/ctr/ctr_system.c`): when the CIA was started
   with no arguments, it looks in `romfs:/vckit/` for the ROM and passes it on as if it had been typed on
   a command line. RetroArch then skips its menu and starts the game.
+- Test builds carry no ROM; they boot the first game in `sdmc:/vckit-test/` instead.
+- **Own settings file** `sdmc:/retroarch/vckit.cfg` (`platform_ctr.c`). Without it, a RetroArch already on
+  the SD card shares its settings, and RetroArch's own core list can launch *that* RetroArch instead.
+  RetroArch's `-c` option can't do this on the 3DS: its default path is put back during start-up, so
+  the patch changes the default itself.
+- **First start writes `audio_resampler = "cc"`** to that file. RetroArch's default ("sinc") is the best
+  quality but costs a lot of CPU on the old 3DS; Gambatte's sound runs at 65 kHz, so it resamples a lot.
 - Saves go to `sdmc:/retroarch/cores/savefiles/Gambatte/<rom name>.srm`, the same format as the tablet.
-- Tested in Azahar: boots straight in, full speed, the save survives a restart. Not yet on real hardware.
+- Tested in Azahar: boots straight in, full speed, the save survives a restart, `vckit.cfg` used.
+- Real o3ds, first test: slow and crackling, but that run used her existing RetroArch's settings/core.
 
 ## Building everything
 

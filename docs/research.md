@@ -100,6 +100,19 @@ What already exists, and how each VCkit piece is normally done.
 - **Left out:** SGB sound (needs the SPC700 + DSP emulated; costly on an o3ds, few games), the SGB's own
   built-in borders and 32 menu palettes (Nintendo's SNES-side data), border tiles drawn over the Game Boy
   area (rare), save states.
+- **How other emulators colour the SGB picture (checked in their source, 2026-12-19):**
+  - gambatte-core and SameBoy (`Core/sgb.c`, `GB_sgb_render`): the picture chip writes a shade (0-3) per
+    pixel into a buffer; at the end of the frame one pass turns shades into colours with the attribute map.
+    This is what our port does (0.2.7 log: ~2.75 ms a frame on an o3ds, in two passes).
+  - mGBA (`src/gb/renderers/software.c`): no extra pass. Its renderer already looks up a palette for every
+    pixel when it writes a line out; in SGB mode it just picks the palette from the attribute map once per 8
+    pixels, so the colouring is almost free.
+  - Switching: mGBA turns borders on/off at once (`enableSGBBorder`), but its model (GB / SGB / GBC) is read
+    when the game starts: changing it restarts the game, like ours. mGBA also has a "Super Game Boy Color"
+    model (`GB_MODEL_SCGB`: a Game Boy Color with the SGB border around it; no real console did this).
+  - For us: mGBA's way would mean editing Gambatte's picture chip code, the hottest code in the core (it
+    would lose the Kirby PGO profile until a new recording, and both background and sprite pixels need it).
+    The safer step is a single, faster pass in sgb.cpp.
 - **Confirmed vs guessed:** the SGB logic was tested on PC with made-up packets (palettes, attribute
   blocks, mask, multiplayer ID, tile/border transfers, header check). Not yet tested with a real game.
 
@@ -115,4 +128,4 @@ What already exists, and how each VCkit piece is normally done.
 - Snes9x 3DS on o3ds: https://gamebrew.org/wiki/SNES9x_3DS , https://github.com/matbo87/snes9x_3ds
 - Icon cache: https://3dbrew.org/wiki/Special:MobileDiff/8040 , https://gamebrew.org/wiki/Cthulhu_3DS , https://gbatemp.net/threads/tutorial-clear-3ds-icon-cache-useful-for-universal-inject-generator-users.427993/
 - App signing: https://developer.android.com/studio/publish/app-signing , https://bitrise.io/guides/android-keystore , https://dev.to/supersuman/build-and-sign-android-apps-using-github-actions-54j
-- SGB: https://github.com/pokemon-speedrunning/gambatte-core (libgambatte/src/mem/sgb.cpp, initstate.cpp) , https://gbdev.io/pandocs/SGB_Functions.html , https://gbdev.io/pandocs/Power_Up_Sequence.html
+- SGB: https://github.com/pokemon-speedrunning/gambatte-core (libgambatte/src/mem/sgb.cpp, initstate.cpp) , https://gbdev.io/pandocs/SGB_Functions.html , https://gbdev.io/pandocs/Power_Up_Sequence.html , https://github.com/mgba-emu/mgba (src/gb/renderers/software.c, src/gb/core.c) , https://github.com/LIJI32/SameBoy (Core/sgb.c)

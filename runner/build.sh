@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Build the VCkit runner CIA (Game Boy / Color, Gambatte core).
+# Usage: BANNERTOOL=... MAKEROM=... build.sh [game.gb|.gbc]   (no game: test build,
+# plays the first game in sdmc:/vckit-test/)
+set -euo pipefail
+ROM="${1:-}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+VERSION="${VERSION:-0.1.0}"
+IFS=. read -r MAJ MIN MIC <<< "$VERSION"
+GB_REV=c29be25df4e65241cb91830f138e2ef93a4cbdbd   # libretro/gambatte-libretro, tested
+WORK="${WORK:-$HERE/work}"
+DOCKER="docker run --rm -v $HERE/..:/src devkitpro/devkitarm:latest"
+mkdir -p "$WORK" "$HERE/core" "$HERE/out"
+
+# 1. The Gambatte core, as a static library for the 3DS
+if [ ! -d "$WORK/gb" ]; then
+  git init -q "$WORK/gb"
+  git -C "$WORK/gb" fetch -q --depth 1 https://github.com/libretro/gambatte-libretro "$GB_REV"
+  git -C "$WORK/gb" checkout -q FETCH_HEAD
+fi
+docker run --rm -v "$WORK/gb":/src -w /src devkitpro/devkitarm:latest \
+  make -f Makefile.libretro platform=ctr -j"$(nproc)"
+cp "$WORK/gb/gambatte_libretro_ctr.a" "$HERE/core/"
+# The helpers the core expects its host to provide (RetroArch has them built in)
+rm -rf "$HERE/core/libretro-common"
+cp -r "$WORK/gb/libgambatte/libretro-common" "$HERE/core/"
+
+# 2. The VCkit menu (LVGL), then the runner
+"$HERE/../menu/get-lvgl.sh"
+$DOCKER sh -c "cd /src/menu && make -j$(nproc) 3ds && cd /src/runner && make"
+
+# 3. The CIA
+T="$WORK/cia"; rm -rf "$T"; mkdir -p "$T/romfs/vckit"
+[ -n "$ROM" ] && cp "$ROM" "$T/romfs/vckit/" || echo "test build" > "$T/romfs/readme.txt"
+sed "s|^RomFs:.*|RomFs:\n  RootPath: $T/romfs|" "$HERE/assets/app.rsf" > "$T/app.rsf"
+"$BANNERTOOL" makebanner -i "$HERE/assets/banner.png" -a "$HERE/assets/banner.wav" -o "$T/b.bnr"
+"$BANNERTOOL" makesmdh -s "VCkit GB Test" -l "VCkit Game Boy runner test" -p "VCkit" \
+  -i "$HERE/assets/icon.png" -o "$T/i.icn"
+"$MAKEROM" -f cia -o "$HERE/out/vckit-gb-runner-test.cia" -rsf "$T/app.rsf" -target t -exefslogo \
+  -elf "$HERE/build/vckit-runner.elf" -icon "$T/i.icn" -banner "$T/b.bnr" \
+  -DAPP_TITLE="VCkit GB Test" -DAPP_PRODUCT_CODE=CTR-P-VGBR -DAPP_UNIQUE_ID=0xF7C21 \
+  -DAPP_SYSTEM_MODE=64MB -DAPP_SYSTEM_MODE_EXT=Legacy -DAPP_ENCRYPTED=false \
+  -major "$MAJ" -minor "$MIN" -micro "$MIC"
+echo "Built: $HERE/out/vckit-gb-runner-test.cia"

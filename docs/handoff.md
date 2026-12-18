@@ -68,7 +68,7 @@ states...) they are the same settings in the same place.
 
 ### Next: own Game Boy runner + Super Game Boy (decided 2026-12-18)
 
-- Drop RetroArch for GB: our own small libretro host (`runner/`, not started) that links the Gambatte
+- Drop RetroArch for GB: our own small libretro host (`runner/`, **test 0.1.0 built, untested on hardware**, see how-it-works.md section 8) that links the Gambatte
   core directly: video (top/bottom + slide), ndsp audio locked to the 3DS refresh (59.83 vs GB 59.73),
   input, saves in RetroArch's format (`<rom>.srm` + `<rom>.rtc`, same folder as now) so tablet sync works.
 - GB colorization default: the game's GBC palette (`gambatte_gb_colorization = GBC`).

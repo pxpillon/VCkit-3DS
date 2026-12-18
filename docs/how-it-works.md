@@ -729,7 +729,7 @@ inside stays MIT.
 - Not yet: SGB sound, overlay images, aspect ratio choices, button combos, the FPS
   counter is always on in test builds.
 
-## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.1)
+## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.2)
 
 Roxy's next console after Game Boy (2026-12-19): WonderSwan ran badly in RetroArch on her o3ds. The core is
 **Beetle Cygne** (libretro/beetle-wswan-libretro, Mednafen's WonderSwan, GPLv2, plain C), pinned at commit
@@ -741,8 +741,9 @@ Roxy's next console after Game Boy (2026-12-19): WonderSwan ran badly in RetroAr
   (`wsrunner/core-patches/`, applied in name order) are described under "Speed work" below. Then it links
   `wsrunner/source/main.c` and packs the CIA.
 - **Test build:** `wsrunner/builds/vckit-ws-runner-test.cia`, unique ID 0xF7C30 (title ID 000400000F7C3000),
-  "VCkit WS Test". It plays the first `.ws` / `.wsc` / `.pc2` in `sdmc:/vckit-test/` (Game Boy files there are
-  left for the GB runner, so both can sit in the same folder).
+  "VCkit WS Test". It plays the `.ws` / `.wsc` / `.pc2` files in `sdmc:/vckit-test/` (Game Boy files there are
+  left for the GB runner, so both can sit in the same folder); with more than one, a game list comes first
+  (see "Several test games" below).
 - **The host** (`wsrunner/source/main.c`) is a copy of the GB runner's host with the Game Boy parts taken out
   (Super Game Boy, tilt, Gambatte's timing hooks, the resampler switch). Kept as it was: the picture path (copy,
   GPU transfer to a 256x256 texture), the sound queue with its small speed correction, the background writer for
@@ -813,9 +814,34 @@ The WonderSwan has two 4-way pads (X and Y) and A, B, START. The core's "auto" k
   texture), then nearest, bilinear, integer.
 - **Core options:** all are answered on purpose. An unanswered option falls back to the core's built-in value,
   which isn't always what RetroArch shows (the 60Hz mode is on in RetroArch's list but off in the code).
-- **Log** (`sdmc:/3ds/vckit/debug.txt`): per second the refreshes, WonderSwan frames run (75 = full speed) and
+- **Log** (`sdmc:/3ds/vckit/ws-logs/<game>.txt` from 0.1.2, before that `sdmc:/3ds/vckit/debug.txt`): per second the refreshes, WonderSwan frames run (75 = full speed) and
   how many were hidden, and the time per WonderSwan frame, split into drawn and hidden ones. Full speed needs
   under 13.2 ms per frame on average (16.7 ms a refresh / 1.26 frames). The top screen shows the same.
+
+### Several test games (0.1.2)
+
+Roxy asked for this (2026-12-19) to test Kerorican and Klonoa without reinstalling or renaming files, with a
+separate log for each.
+
+- **Game list:** with more than one WonderSwan file in `sdmc:/vckit-test/`, the runner starts on a list
+  (sorted by name, case ignored). Up / down (held: repeats), L / R a page, A plays, START + SELECT quits. The
+  last game played is picked first (`last-game.txt` in the title's folder). One file: it starts straight away,
+  as before. A game CIA (ROM in `romfs:/vckit/`) never shows the list.
+- **Changing game:** while paused, X saves and closes the game and brings the list back. Only shown when there
+  is more than one game.
+- **How a game is closed and the next one opened:** the background writer is allowed to finish, the save is
+  written, the sound recording goes to the game's WAV, then `retro_unload_game()`. The sound queue is emptied
+  (`ndspChnWaveBufClear`; after that the DSP holds none of our buffers, so all are marked free) and the
+  recorder restarts. The core is not shut down (`retro_init` / `retro_deinit` happen once): libretro allows
+  `retro_load_game` again after `retro_unload_game`. Checked on PC before shipping: 197 random-code ROMs, each
+  loaded right after a different one (other ROM size and save type), gave the same picture, sound, RAM and
+  save size as loading it first in a fresh process (0 differences).
+- **One log and one recording per game:** `sdmc:/3ds/vckit/ws-logs/<game>.txt` and `<game>.wav` (the last
+  20 s). The run before is kept as `<game>-old.txt`. Lines from before a game is picked (version, title ID,
+  games found) are held in memory and go into that game's log. The pause screen shows the log's path.
+- **Settings per game:** palette and picture filter are kept in `sdmc:/3ds/vckit/<title ID>/<game>/` for
+  test games (a game CIA keeps them in the title's folder, as before). Which screen the game is on stays one
+  setting for the whole app.
 
 ### First tests on Roxy's o3ds (0.1.0)
 

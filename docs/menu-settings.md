@@ -102,6 +102,7 @@ The menu shows the filter by name ("Sharp bilinear") and each runner picks its o
 ### WonderSwan only (WS runner 0.1.2)
 
 - **Mono palette** (A / B while paused, black-and-white games only; 27 of the core's palettes). Per game.
+  Planned to become the shared "Palette" entry (below).
 - **Turn the screen** (SELECT in game) for vertical games; starts from the cartridge header.
 - **Game list / change game** (X while paused): test builds only. A game CIA has one game, so the full
   version doesn't need it.
@@ -110,6 +111,26 @@ The menu shows the filter by name ("Sharp bilinear") and each runner picks its o
 - Answered on purpose but not offered: buttons follow the turn (`rotate_keymap` auto), 16-bit colour,
   frame skip (driven by our pacing), 60 Hz mode off (we pace 75 Hz), language English, owner name from the
   3DS profile.
+
+### Shared palettes for black-and-white games (Roxy's idea, 2026-12-19; planned, not built)
+
+Game Boy (non-colour games) and WonderSwan mono games can share one "Palette" entry and one palette folder.
+How the two work today (checked in the code):
+
+- **Game Boy (Gambatte):** 4 shades, and a palette has 12 colours (4 for the background, 4 each for the two
+  sprite palettes), as in Gambatte's `.pal` files.
+- **WonderSwan (Beetle Cygne):** 16 grey levels (a game picks 8 of them for its shade table). A palette is only
+  2 colours, darkest and lightest; `WSwan_SetMonoPalette` (gfx.c) fills the 16 levels in a straight line
+  between them. Several of its 27 are Game Boy looks already (`gb_dmg`, `gb_pocket`, `gb_light`).
+
+Plan: one VCkit palette = 4 colours, dark to light (optionally 12, GB-style).
+- Game Boy: used as is (the same 4 for background and sprites, or all 12 if the file has them).
+- WonderSwan: a small core change makes the 16 levels follow a curve through the 4 colours (levels 0, 5, 10,
+  15 = the 4 colours, the rest blended between neighbours) instead of a straight line between 2. The core's
+  2-colour palettes still work (their middle colours are just the blend).
+- Sprite colours (GB's extra 8) have nothing to map to on the WonderSwan (its sprites use the same grey
+  levels), so only the 4 background colours carry over.
+- The menu shows "Palette" in the shared part, only for black-and-white games; colour games hide it.
 
 ### Not in any runner yet, but planned for the shared menu
 

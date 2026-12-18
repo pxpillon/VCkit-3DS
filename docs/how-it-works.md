@@ -290,6 +290,19 @@ Not yet confirmed on real hardware:
 - **Same name each time?** The name and password may change every time it's started. If so, the 3DS
   needs the new one each time.
 
+## 6. Game Boy / Color (RetroArch + Gambatte), in progress
+
+**Why RetroArch Gambatte:** it's the emulator Roxy already uses on the tablet, so saves are the same
+file on both sides (clock included, for Pokémon Gold/Silver/Crystal). mGBA was too slow on her o3ds.
+Gambatte has no standalone 3DS app, so each game CIA is RetroArch with only the Gambatte core inside.
+
+- `proof/gambatte/build.sh` builds the core as a static library, links RetroArch with it and packs a CIA.
+- `proof/gambatte/vckit-autoboot.patch` (in RetroArch's `os/ctr/ctr_system.c`): when the CIA was started
+  with no arguments, it looks in `romfs:/vckit/` for the ROM and passes it on as if it had been typed on
+  a command line. RetroArch then skips its menu and starts the game.
+- Saves go to `sdmc:/retroarch/cores/savefiles/Gambatte/<rom name>.srm`, the same format as the tablet.
+- Tested in Azahar: boots straight in, full speed, the save survives a restart. Not yet on real hardware.
+
 ## Building everything
 
 | What | How |

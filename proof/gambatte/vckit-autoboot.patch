@@ -1,0 +1,59 @@
+diff --git a/os/ctr/ctr_system.c b/os/ctr/ctr_system.c
+index 73056cc..8eb11bb 100644
+--- a/os/ctr/ctr_system.c
++++ b/os/ctr/ctr_system.c
+@@ -198,6 +198,35 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
+ 	return cmdbuf[1];
+ }
+ 
++#include <dirent.h>
++#include <strings.h>
++#include <3ds/romfs.h>
++
++/* VCkit: finds the ROM in romfs:/vckit/ (anything but the save import files). */
++static bool vckit_find_game(char *out, size_t len)
++{
++   DIR *dir;
++   struct dirent *ent;
++   bool found = false;
++   if (R_FAILED(romfsInit()))
++      return false;
++   dir = opendir("romfs:/vckit");
++   if (!dir)
++      return false;
++   while (!found && (ent = readdir(dir)))
++   {
++      const char *dot = strrchr(ent->d_name, '.');
++      if (ent->d_name[0] == '.' || !dot)
++         continue;
++      if (!strcasecmp(dot, ".srm") || !strcasecmp(dot, ".txt"))
++         continue;
++      snprintf(out, len, "romfs:/vckit/%s", ent->d_name);
++      found = true;
++   }
++   closedir(dir);
++   return found;
++}
++
+ void __system_initArgv(void)
+ {
+    int i;
+@@ -235,9 +264,17 @@ void __system_initArgv(void)
+    }
+    else
+    {
++      /* VCkit: a game CIA carries its ROM in romfs:/vckit/. Boot it as if
++       * it had been passed on the command line. */
++      static char vckit_game[300];
+       __system_argc    = 1;
+-      __system_argv    = (char**) malloc(sizeof(char**) * 2);
++      __system_argv    = (char**) malloc(sizeof(char**) * 3);
+       __system_argv[0] = "sdmc:/retroarch/retroarch";
++      if (vckit_find_game(vckit_game, sizeof(vckit_game)))
++      {
++         __system_argv[1] = vckit_game;
++         __system_argc    = 2;
++      }
+    }
+    __system_argv[__system_argc] = NULL;
+ }

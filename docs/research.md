@@ -164,3 +164,20 @@ Roxy wants WonderSwan next: it ran badly on her o3ds (most likely RetroArch's Be
 - App signing: https://developer.android.com/studio/publish/app-signing , https://bitrise.io/guides/android-keystore , https://dev.to/supersuman/build-and-sign-android-apps-using-github-actions-54j
 - SGB: https://github.com/pokemon-speedrunning/gambatte-core (libgambatte/src/mem/sgb.cpp, initstate.cpp) , https://gbdev.io/pandocs/SGB_Functions.html , https://gbdev.io/pandocs/Power_Up_Sequence.html , https://github.com/mgba-emu/mgba (src/gb/renderers/software.c, src/gb/core.c) , https://github.com/LIJI32/SameBoy (Core/sgb.c)
 - WonderSwan: https://github.com/FluBBaOfWard/NitroSwan , https://gamebrew.org/wiki/NitroSwan_DS , https://emulation.gametechwiki.com/index.php/WonderSwan , https://docs.libretro.com/library/beetle_cygne/
+
+## GBA in AGB_FIRM: can VCkit add a menu? (2026-12-19, research only)
+
+- GBA Virtual Console games run in **AGB_FIRM**: the 3DS boots a different firmware and the game runs on
+  the built-in GBA hardware (the ARM7), not in an emulator. The normal 3DS system isn't running, which is why
+  there is no HOME menu in those games.
+- **open_agb_firm** (profi200, GitHub) is an open-source replacement that runs as a FIRM with full hardware
+  access. Its settings are a `config.ini` (scaler, colour correction profiles, gamma, contrast, brightness,
+  saturation, button remapping, border for 1:1, save-type override menu at start). It has no in-game menu.
+  Its README lists hardware limits: **no save states** ("very difficult to implement because no direct
+  hardware access"), sound aliasing (a hardware bug), sleep mode not fully done.
+- So a VCkit menu *inside* official AGB_FIRM games: not realistic (we can't run our code there).
+  A menu in open_agb_firm: maybe, since its 3DS-side code (ARM11) draws the GBA picture and reads the
+  buttons, so it could draw an overlay and change picture/colour/button settings live. Not checked: whether
+  the GBA side can be paused while a menu is open. Save states stay out either way.
+- The other road is an emulator (mGBA in a runner, like GB / WS) where a full menu and save states work,
+  but GBA emulation is heavy on an o3ds.

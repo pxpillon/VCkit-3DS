@@ -65,6 +65,57 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
 - **Leave out of the menu:** RetroArch's 3DS bottom-screen touch menu (it crashed once), rewind
   (too slow on an o3ds), shaders (the 3DS has none), updater, file browser.
 
+## What the test runners have now (written down 2026-12-19)
+
+Roxy: "write down our current per-emulator options so we won't forget what is toggleable and emulator
+specific vs universal menu toggles. I want the universal menu to be clean between emulators." Today these
+are pause-screen buttons in the test runners. In the full version they become menu entries.
+
+**Rule for the menu:** an entry goes in the shared part only if every emulator has it and it means the same
+thing. Anything else goes in a "<console> options" page that only shows for that console. Each runner turns
+the shared choices into its own core's values (an adapter), so the shared page never shows core names.
+
+### Shared (both runners have it, same meaning)
+
+| Setting | GB runner (Gambatte, `runner/`) | WS runner (Beetle Cygne, `wsrunner/`) | Saved |
+|---|---|---|---|
+| Game screen, top / bottom | swipe up / down | swipe up / down | whole app (`screen.txt`) |
+| Picture filter: sharp bilinear, nearest, bilinear, integer 1x | L / R while paused (sharp bilinear is 3x) | L / R while paused (sharp bilinear is 2x: 3x of 224 px doesn't fit the 512 px texture) | per game (`filter.txt`) |
+| Pause | tap the bottom screen | tap the bottom screen | - |
+| Save and quit | START + SELECT while paused | START + SELECT while paused | - |
+| Saves (in-game save memory) | automatic, RetroArch's folder | automatic, RetroArch's folder | - |
+| Debug log + last 20 s of sound | `sdmc:/3ds/vckit/debug.txt` | per game, `sdmc:/3ds/vckit/ws-logs/` (0.1.2) | - |
+
+The menu shows the filter by name ("Sharp bilinear") and each runner picks its own scale.
+
+### Game Boy only (GB runner 0.2.8)
+
+- **Colours: SGB / GBC / GB** (A while paused, instant). Planned as one "Colours" entry (see above).
+- **Super Game Boy border on / off** (X while paused, SGB games only). Default on.
+- **Sound resampler: sinc (32 kHz) / cc (65 kHz)** (Y while paused). Test-only; the menu should probably
+  keep one (sinc, Roxy's pick) and not offer this.
+- **Tilt** (MBC7 cartridges such as Kirby Tilt 'n' Tumble): the 3DS accelerometer, on by itself for those
+  games. No setting yet; a sensitivity / re-centre entry could go here later.
+- Answered on purpose but not offered: frame blending (`gambatte_mix_frames`), GBC colour correction,
+  hardware mode (Auto), boot logo (off).
+
+### WonderSwan only (WS runner 0.1.2)
+
+- **Mono palette** (A / B while paused, black-and-white games only; 27 of the core's palettes). Per game.
+- **Turn the screen** (SELECT in game) for vertical games; starts from the cartridge header.
+- **Game list / change game** (X while paused): test builds only. A game CIA has one game, so the full
+  version doesn't need it.
+- **Audio filter** (`wswan_sound_low_pass`, the core's low-pass filter "to soften the sometimes harsh
+  chiptunes"): off now. Roxy (2026-12-19): an option for the full version, not the test runner.
+- Answered on purpose but not offered: buttons follow the turn (`rotate_keymap` auto), 16-bit colour,
+  frame skip (driven by our pacing), 60 Hz mode off (we pace 75 Hz), language English, owner name from the
+  3DS profile.
+
+### Not in any runner yet, but planned for the shared menu
+
+Save states, volume, show FPS, button mapping, Circle Pad as D-Pad, overlay on / off, aspect ratio
+(see the "Shared" table at the top: those came from Snes9x 3DS and RetroArch).
+
 ## Notes
 
 - RetroArch's `video_3ds_lcd_bottom` only turns the bottom screen's backlight on or off

@@ -335,7 +335,13 @@ Gambatte has no standalone 3DS app, so each game CIA is RetroArch with only the 
   - `config_save_on_exit = "false"`, `history_list_enable = "false"`: closing took very long on the o3ds.
     Best guess: RetroArch rewrote its whole 3,500-line settings file and its "recently played" lists to
     the slow SD card. VCkit sets what matters on every start anyway.
+  - `global_core_options`, `core_options_path = "sdmc:/retroarch/vckit-core.opt"`: Gambatte's own
+    settings live in VCkit's file, not in `config/Gambatte/` that a RetroArch already on the SD card uses.
+  - `notification_show_autoconfig = "false"`: no "controller configured" popup; a real VC shows none.
   - `fps_show = "true"`: test builds only, to read the speed off a photo.
+  - Not changed on purpose: Gambatte's GBC colour correction. It costs some CPU, but it's a matter of
+    taste (Roxy), so it stays at Gambatte's default.
+  - o3ds result with these (1.0.5): 55–59 FPS, so just under full speed (~59.7).
 - **The pop at the end of a sound** (Roxy, o3ds): Game Boy sound rests at a raised level (DC offset), so
   switching a channel off drops it suddenly; Pan Docs says this pops on real hardware too. Gambatte's
   "cc" mode already has a filter for it. Still to find out: does the tablet's RetroArch pop too (then it's

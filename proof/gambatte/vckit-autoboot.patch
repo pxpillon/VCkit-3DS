@@ -20,10 +20,10 @@ index 2dbdfb9..c00b63f 100644
                        "ctr", sizeof(g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS]));
  
 diff --git a/os/ctr/ctr_system.c b/os/ctr/ctr_system.c
-index 73056cc..6213df6 100644
+index 73056cc..19e7e98 100644
 --- a/os/ctr/ctr_system.c
 +++ b/os/ctr/ctr_system.c
-@@ -198,6 +198,71 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
+@@ -198,6 +198,78 @@ Result APT_ReceiveDeliverArg_(void* param, size_t param_size,
  	return cmdbuf[1];
  }
  
@@ -59,6 +59,13 @@ index 73056cc..6213df6 100644
 +    * here on every start, so neither is needed. */
 +   fputs("config_save_on_exit = \"false\"\n", f);
 +   fputs("history_list_enable = \"false\"\n", f);
++   /* Gambatte's own settings in a file of VCkit's, so a RetroArch already on the
++    * SD card keeps its Gambatte settings and we don't pick them up. */
++   fputs("global_core_options = \"true\"\n", f);
++   fputs("game_specific_options = \"false\"\n", f);
++   fputs("core_options_path = \"sdmc:/retroarch/vckit-core.opt\"\n", f);
++   /* A real VC shows no popups. */
++   fputs("notification_show_autoconfig = \"false\"\n", f);
 +   /* Test builds: show the speed on screen. */
 +   fputs("fps_show = \"true\"\n", f);
 +   fclose(f);
@@ -95,7 +102,7 @@ index 73056cc..6213df6 100644
  void __system_initArgv(void)
  {
     int i;
-@@ -235,9 +300,21 @@ void __system_initArgv(void)
+@@ -235,9 +307,21 @@ void __system_initArgv(void)
     }
     else
     {

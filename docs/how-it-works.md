@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.12)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.13)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -547,10 +547,23 @@ inside stays MIT.
   default (Y while paused still switches). Gambatte's high-pass filter only exists in the `cc` path, so for
   `sinc` the runner now removes the DC offset itself, with SameBoy's "accurate" high-pass (`apu.c`: the
   charge kept per sample is 0.999958 ^ (4194304 / sample rate), ~28 Hz at 32 kHz).
-  Kirby runs at ~52 FPS on the o3ds (19.1 ms a frame). `runner/core-patches/profile-sound.patch` times
+  Kirby runs at ~52 FPS on the o3ds (19.1 ms a frame). `runner/core-patches/sound-profile-async.patch` times
   Gambatte's sound synthesis (`PSG::accumulateChannels`, four channels at ~2 MHz) and the resampler, and
   notes double-speed mode; the log shows them once a second. If sound work is a big share, it can move to
   the second CPU core (what Snes9x 3DS does).
+- **Resampler on the second CPU core (0.1.13):** the 0.1.12 log (Kirby, double speed in every frame):
+  sound synthesis 0.44 ms, the `sinc` resampler ~2.8 ms, of 17.9 ms a frame (16.7 is full speed). The same
+  patch now lets the host run the resampler elsewhere: with the hooks `gambatte_async_start/wait` set,
+  `retro_run` only copies each `runFor()` chunk of raw ~2 MHz samples (two buffers, one being filled, one
+  being resampled), then hands the frame to `gambatte_resample_pending`, which makes the same resampler
+  calls chunk by chunk as before (identical output); the next frame waits for it just before handing
+  sound to the host, so sound arrives one frame (16.7 ms) later. The runner's `snd_main` thread runs it on
+  core 1. Core 1 belongs to the system; an app gets the share it asks for with
+  `APT_SetAppCpuTimeLimit`, and 45% is what Snes9x 3DS asks for there for its sound thread. The log shows
+  the resampler time and how long core 0 waited for it.
+  Also from that recording: `sinc` peaked at ~12800 where `cc` reached ~26000 (Roxy: "quieter"), so the
+  DC blocker now doubles it (clamped); and the WAV header now has the real rate (it said 65536 for a
+  32768 recording).
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

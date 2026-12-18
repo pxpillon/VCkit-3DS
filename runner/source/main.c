@@ -21,7 +21,9 @@
 #include <math.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.12"
+#define RUNNER_VERSION "0.1.13"
+
+static void dlog(const char *fmt, ...); /* the debug log, below */
 #ifndef CORE_OPT
 #define CORE_OPT "O2"
 #endif
@@ -102,6 +104,86 @@ extern unsigned long long gambatte_prof_synth_ticks, gambatte_prof_resample_tick
 extern int gambatte_prof_doublespeed;
 static unsigned long long prof_clock(void) { return svcGetSystemTick(); }
 static int prof_ds_frames;
+
+/* ---------- Sound resampling on the second CPU core (0.1.13) ---------- */
+/* 0.1.12's log (Kirby Tilt 'n' Tumble, double speed in every frame): the
+ * resampler was ~2.8 ms of a 17.9 ms frame. Our sound-profile-async.patch
+ * lets the core hand each frame's raw samples to us; this thread resamples
+ * them on core 1 while core 0 emulates the next frame. Core 1 is the
+ * system's; an app only gets the share it asks for with
+ * APT_SetAppCpuTimeLimit. 45% is what Snes9x 3DS asks for on the old 3DS
+ * for its sound thread there. */
+extern void (*gambatte_async_start)(void (*fn)(void));
+extern void (*gambatte_async_wait)(void);
+static Thread      snd_thread;
+static LightEvent  snd_go, snd_done;
+static void      (*volatile snd_fn)(void);
+static volatile bool snd_busy, snd_quit;
+static u64 snd_wait_ticks;  /* how long the game thread waited for it */
+
+static void snd_main(void *arg)
+{
+   (void)arg;
+   for (;;)
+   {
+      LightEvent_Wait(&snd_go);
+      if (snd_quit)
+         break;
+      if (snd_fn)
+         snd_fn();
+      snd_busy = false;
+      LightEvent_Signal(&snd_done);
+   }
+}
+
+static void snd_async_start(void (*fn)(void))
+{
+   snd_fn   = fn;
+   snd_busy = true;
+   LightEvent_Clear(&snd_done);
+   LightEvent_Signal(&snd_go);
+}
+
+static void snd_async_wait(void)
+{
+   u64 t0 = svcGetSystemTick();
+   while (snd_busy)
+      LightEvent_Wait(&snd_done);
+   snd_wait_ticks += svcGetSystemTick() - t0;
+}
+
+static void snd_thread_start(void)
+{
+   s32 prio = 0x30;
+   u32 limit = 0;
+   svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+   APT_SetAppCpuTimeLimit(45);
+   APT_GetAppCpuTimeLimit(&limit);
+   LightEvent_Init(&snd_go, RESET_ONESHOT);
+   LightEvent_Init(&snd_done, RESET_ONESHOT);
+   snd_thread = threadCreate(snd_main, NULL, 32 * 1024, prio > 0x18 ? prio - 1 : prio, 1, false);
+   if (snd_thread)
+   {
+      gambatte_async_start = snd_async_start;
+      gambatte_async_wait  = snd_async_wait;
+   }
+   dlog("sound resampler on CPU core 1: %s (our share of core 1: %lu%%)",
+         snd_thread ? "on" : "FAILED to start, resampling on core 0", (unsigned long)limit);
+}
+
+static void snd_thread_stop(void)
+{
+   if (!snd_thread)
+      return;
+   snd_async_wait();
+   gambatte_async_start = NULL;
+   gambatte_async_wait  = NULL;
+   snd_quit = true;
+   LightEvent_Signal(&snd_go);
+   threadJoin(snd_thread, U64_MAX);
+   threadFree(snd_thread);
+   snd_thread = NULL;
+}
 
 /* DC blocker for the sinc (blipper) path (0.1.12). Gambatte's own high-pass
  * exists only in the cc resampler (turned on in 0.1.11); without one, the
@@ -597,6 +679,7 @@ static void audio_init(void)
    retro_get_system_av_info(&av);
    core_fps        = (float)av.timing.fps;
    audio_base_rate = (float)av.timing.sample_rate * (SCREEN_HZ / core_fps);
+   rec_rate        = (u32)(av.timing.sample_rate + 0.5);
    hp_setup((float)av.timing.sample_rate);
    /* ndsp needs the DSP firmware (sdmc:/3ds/dspfirm.cdc, made by DSP1) */
    if (R_FAILED(ndspInit()))
@@ -673,7 +756,9 @@ static void audio_push(void)
          for (k = 0; k < staged; k++)
          {
             float l = staging[k * 2], r = staging[k * 2 + 1];
-            float ol = l - hp_l, or_ = r - hp_r;
+            /* x2: Roxy found sinc quieter; her recordings peak at ~12800
+             * with sinc and ~26000 with cc in Kirby Tilt 'n' Tumble */
+            float ol = (l - hp_l) * 2.0f, or_ = (r - hp_r) * 2.0f;
             hp_l = l - (l - hp_l) * hp_rate;
             hp_r = r - (r - hp_r) * hp_rate;
             staging[k * 2]     = ol > 32767 ? 32767 : ol < -32768 ? -32768 : (s16)ol;
@@ -904,10 +989,13 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
             diag.draw_sum / diag.frames, diag.draw_max,
             wait_sum / diag.frames, wait_max, late_count, diag.missed,
             audio_dry_count, audio_queue_now);
-      dlog("emulator sound work per frame: synthesis %.2f ms, resampler (%s) %.2f ms; double speed in %d of %d frames",
+      dlog("emulator sound work per frame: synthesis %.2f ms, resampler (%s, %s) %.2f ms, waited for core 1 %.2f ms; double speed in %d of %d frames",
             gambatte_prof_synth_ticks / TICKS_PER_MS / diag.frames, opt_resampler,
-            gambatte_prof_resample_ticks / TICKS_PER_MS / diag.frames, prof_ds_frames, diag.frames);
+            snd_thread ? "core 1" : "core 0",
+            gambatte_prof_resample_ticks / TICKS_PER_MS / diag.frames,
+            snd_wait_ticks / TICKS_PER_MS / diag.frames, prof_ds_frames, diag.frames);
       gambatte_prof_synth_ticks = gambatte_prof_resample_ticks = 0;
+      snd_wait_ticks = 0;
       prof_ds_frames = 0;
       if (audio_jumps || audio_clipped || audio_queue_min < 2)
          dlog("sound: %d sudden jumps, %d clipped samples, queue low point %d",
@@ -1379,6 +1467,7 @@ int main(void)
    }
 
    gambatte_prof_clock = prof_clock;
+   snd_thread_start();
    retro_set_environment(environment);
    retro_set_video_refresh(video_refresh);
    retro_set_audio_sample(audio_sample);
@@ -1573,11 +1662,13 @@ int main(void)
    free(rec_buf);
    log_flush();
    saves_write(true);
+   snd_thread_stop(); /* finishes the last frame's sound first */
    retro_unload_game();
    retro_deinit();
    if (audio_ok)
       ndspExit();
 out:
+   snd_thread_stop(); /* nothing if it was stopped already */
    dlog("end");
    log_close();
    free(rom);

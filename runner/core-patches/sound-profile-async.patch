@@ -1,0 +1,175 @@
+diff --git a/libgambatte/libretro/libretro.cpp b/libgambatte/libretro/libretro.cpp
+index b82c6e9..69e2d6d 100644
+--- a/libgambatte/libretro/libretro.cpp
++++ b/libgambatte/libretro/libretro.cpp
+@@ -3377,6 +3377,74 @@ static void run_linked_frame(void)
+ }
+ #endif
+ 
++/* VCkit: optional timing of the sound resampler (cc / blipper), read by the
++ * host's debug log. The host sets the clock; NULL means off. */
++extern "C" {
++unsigned long long (*gambatte_prof_clock)(void) = 0;
++unsigned long long gambatte_prof_resample_ticks = 0;
++/* VCkit: run the resampler on another CPU core. If the host sets both
++ * hooks, retro_run only collects the raw ~2 MHz samples; at its end it
++ * hands them to gambatte_async_start(gambatte_resample_pending), which the
++ * host runs on another thread while the next frame is emulated; that
++ * frame calls gambatte_async_wait() before it hands sound to the host. The
++ * resampled sound therefore reaches the host one frame later. The 0.1.12 log (Kirby Tilt 'n' Tumble, double speed all the
++ * time): the resampler was ~2.8 ms of a 17.9 ms frame. */
++void (*gambatte_async_start)(void (*fn)(void)) = 0;
++void (*gambatte_async_wait)(void) = 0;
++void gambatte_resample_pending(void);
++}
++
++#define VCKIT_RAW_MAX   (SOUND_SAMPLES_PER_FRAME + 4 * SOUND_BUFF_SIZE)
++#define VCKIT_CHUNK_MAX 64
++static gambatte::uint_least32_t vckit_raw[2][VCKIT_RAW_MAX];
++static unsigned vckit_chunk_len[2][VCKIT_CHUNK_MAX + 1];
++static unsigned vckit_chunks[2], vckit_raw_len[2];
++static int vckit_fill, vckit_pending = -1;
++
++static bool vckit_async(void) { return gambatte_async_start && gambatte_async_wait; }
++
++/* Keeps one runFor() chunk of raw samples for the worker */
++static void vckit_collect(const gambatte::uint_least32_t *src, unsigned samples)
++{
++   int b = vckit_fill;
++   if (vckit_raw_len[b] + samples > VCKIT_RAW_MAX || vckit_chunks[b] >= VCKIT_CHUNK_MAX)
++      return; /* can't happen in a normal frame; dropping beats overflowing */
++   memcpy(vckit_raw[b] + vckit_raw_len[b], src, samples * sizeof(*src));
++   vckit_raw_len[b] += samples;
++   vckit_chunk_len[b][vckit_chunks[b]++] = samples;
++}
++
++/* On the worker: the same resampler calls retro_run used to make, chunk by
++ * chunk, so the output is identical; the last chunk drains blipper. */
++void gambatte_resample_pending(void)
++{
++   int b = vckit_pending;
++   unsigned i, pos = 0;
++   unsigned long long t0 = gambatte_prof_clock ? gambatte_prof_clock() : 0;
++   if (b < 0)
++      return;
++   for (i = 0; i < vckit_chunks[b]; i++)
++   {
++      gambatte::uint_least32_t *chunk = vckit_raw[b] + pos;
++      unsigned n = vckit_chunk_len[b][i];
++      bool last  = i + 1 == vckit_chunks[b];
++      pos += n;
++      if (use_cc_resampler)
++         CC_renderaudio((audio_frame_t*)chunk, n);
++      else
++      {
++         blipper_renderaudio((const int16_t*)chunk, n);
++         unsigned read_avail = blipper_read_avail(resampler_l);
++         if (last || read_avail >= (BLIP_BUFFER_SIZE >> 1))
++            audio_out_buffer_read_blipper(read_avail);
++      }
++   }
++   vckit_chunks[b] = vckit_raw_len[b] = 0;
++   vckit_pending = -1;
++   if (gambatte_prof_clock)
++      gambatte_prof_resample_ticks += gambatte_prof_clock() - t0;
++}
++
+ void retro_run()
+ {
+    /* libretro_samples_count and libretro_frames_count are
+@@ -3411,7 +3479,10 @@ void retro_run()
+ 
+    while (gb.runFor(video_buf, VIDEO_PITCH, sound_buf.u32, SOUND_BUFF_SIZE, samples) == -1)
+    {
+-      if (use_cc_resampler)
++      unsigned long long prof_t0 = gambatte_prof_clock ? gambatte_prof_clock() : 0;
++      if (vckit_async())
++         vckit_collect(sound_buf.u32, samples);
++      else if (use_cc_resampler)
+          CC_renderaudio((audio_frame_t*)sound_buf.u32, samples);
+       else
+       {
+@@ -3421,6 +3492,8 @@ void retro_run()
+          if (read_avail >= (BLIP_BUFFER_SIZE >> 1))
+             audio_out_buffer_read_blipper(read_avail);
+       }
++      if (gambatte_prof_clock && !vckit_async())
++         gambatte_prof_resample_ticks += gambatte_prof_clock() - prof_t0;
+ 
+       libretro_samples_count += samples;
+       samples = SOUND_SAMPLES_PER_RUN;
+@@ -3435,7 +3508,10 @@ void retro_run()
+ 
+    video_cb(video_buf, VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_PITCH * sizeof(gambatte::video_pixel_t));
+ 
+-   if (use_cc_resampler)
++   unsigned long long prof_t1 = gambatte_prof_clock ? gambatte_prof_clock() : 0;
++   if (vckit_async())
++      vckit_collect(sound_buf.u32, samples);
++   else if (use_cc_resampler)
+       CC_renderaudio((audio_frame_t*)sound_buf.u32, samples);
+    else
+    {
+@@ -3444,7 +3520,14 @@ void retro_run()
+       unsigned read_avail = blipper_read_avail(resampler_l);
+       audio_out_buffer_read_blipper(read_avail);
+    }
++   if (gambatte_prof_clock && !vckit_async())
++      gambatte_prof_resample_ticks += gambatte_prof_clock() - prof_t1;
+    libretro_samples_count += samples;
++   /* VCkit: the worker resampled the last frame's sound while this frame
++    * was emulated (its raw samples went to the other buffer); wait for it
++    * before touching the resampler or its output buffer */
++   if (vckit_async())
++      gambatte_async_wait();
+    audio_upload_samples();
+ 
+    /* Apply any 'pending' rumble effects */
+@@ -3456,6 +3539,14 @@ void retro_run()
+    bool updated = false;
+    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+       check_variables(false);
++
++   /* VCkit: this frame's raw sound goes to the worker */
++   if (vckit_async() && vckit_chunks[vckit_fill])
++   {
++      vckit_pending = vckit_fill;
++      vckit_fill ^= 1;
++      gambatte_async_start(gambatte_resample_pending);
++   }
+ }
+ 
+ unsigned retro_api_version() { return RETRO_API_VERSION; }
+diff --git a/libgambatte/src/sound.cpp b/libgambatte/src/sound.cpp
+index ecd6832..0e7d463 100644
+--- a/libgambatte/src/sound.cpp
++++ b/libgambatte/src/sound.cpp
+@@ -40,6 +40,14 @@ S	1       -           Clock       -
+ S) start step on sound power on.
+ */
+ 
++/* VCkit: timing of the sound synthesis (the four channels at ~2 MHz),
++ * read by the host's debug log; see libretro.cpp */
++extern "C" {
++extern unsigned long long (*gambatte_prof_clock)(void);
++unsigned long long gambatte_prof_synth_ticks = 0;
++int gambatte_prof_doublespeed = 0;
++}
++
+ namespace gambatte
+ {
+ 
+@@ -114,7 +122,13 @@ namespace gambatte
+       lastUpdate_ += cycles << (1 + doubleSpeed);
+ 
+       if (cycles)
++      {
++         unsigned long long t0 = gambatte_prof_clock ? gambatte_prof_clock() : 0;
+          accumulateChannels(cycles);
++         if (gambatte_prof_clock)
++            gambatte_prof_synth_ticks += gambatte_prof_clock() - t0;
++      }
++      gambatte_prof_doublespeed = doubleSpeed;
+ 
+       bufferPos_ += cycles;
+    }

@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.2)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.3 / 0.2.4)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -620,6 +620,25 @@ inside stays MIT.
   Skipping drawing doesn't help either: with no frame buffer Gambatte draws into a scratch line
   (`nullfbline`), so frameskip saves nothing. Conclusion: in Kirby on the o3ds the time is real emulation
   (CPU+memory ~11 ms, drawing ~4 ms), not overhead we can cut safely.
+- **Compiler: link-time optimisation (0.2.3).** `build.sh CORE_LTO=1` (default): Gambatte is compiled with
+  `-flto` (GCC keeps its intermediate form; archived with `gcc-ar`, since plain `ar` can't index it), and
+  the runner's link step optimises the whole core as one program (`-flto=auto -O3` plus the core's own
+  flags). Small functions across files get merged into their callers: `LCD::update` now no longer exists
+  as its own function. The code is the same, so accuracy can't change. The log line `core: ... built with
+  -O3 + link-time optimisation` confirms it. (With LTO the picture-chip caller addresses are less useful,
+  since the calls are merged.)
+- **Profile-guided optimisation (0.2.4 record, 0.2.5 use).** `build.sh CORE_PGO=record` builds the core with
+  `-fprofile-generate -fprofile-info-section=gcov_info`: it counts how often every branch and loop runs (slower
+  on purpose). The 3DS has no place for GCC's normal profile files, so the runner uses GCC's documented way for
+  devices like this (GCC manual, "Profiling and Test Coverage in Freestanding Environments"). The linker gathers
+  one pointer per source file into section `gcov_info` (33 files). On quit, `pgo_write()` turns each into a
+  stream with `__gcov_info_to_gcda()` and saves them all in `sdmc:/3ds/vckit/pgo-profile.bin`. That file goes
+  in `runner/pgo/`. `CORE_PGO=use` unpacks it with `gcov-tool merge-stream` (into the `.gcda` files next to the
+  objects; the object names must match the record build, so both use the same Docker paths) and compiles with
+  `-fprofile-use -fprofile-partial-training`. GCC then lays out and inlines code for the paths that really run;
+  "partial training" keeps code the recording never reached optimised normally, so other games aren't slowed.
+  The record -> unpack -> use round trip was tested on PC first (host GCC 13, same flags).
+  The CIA version now comes from `build.sh VERSION` (`-DVCKIT_VERSION`).
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

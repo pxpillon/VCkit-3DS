@@ -21,7 +21,10 @@
 #include <math.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.2.2"
+#ifndef VCKIT_VERSION
+#define VCKIT_VERSION "dev"
+#endif
+#define RUNNER_VERSION VCKIT_VERSION /* from build.sh VERSION (0.2.4) */
 
 static void dlog(const char *fmt, ...); /* the debug log, below */
 #define USE_CORE1_SOUND 0
@@ -105,6 +108,43 @@ extern unsigned long long gambatte_prof_synth_ticks, gambatte_prof_resample_tick
 extern int gambatte_prof_doublespeed;
 static unsigned long long prof_clock(void) { return svcGetSystemTick(); }
 static int prof_ds_frames;
+
+#ifdef CORE_PGO_RECORD
+/* 0.2.4 record build (build.sh CORE_PGO=record): the core is compiled with
+ * -fprofile-generate -fprofile-info-section=gcov_info, so it counts how often
+ * every branch and loop runs. There are no normal profile files on the 3DS,
+ * so on exit we use GCC's way for devices like this (GCC manual, "Profiling
+ * and Test Coverage in Freestanding Environments"): the linker gathers one
+ * pointer per source file in section gcov_info, __gcov_info_to_gcda() turns
+ * each into a .gcda stream, and they all go into one file,
+ * sdmc:/3ds/vckit/pgo-profile.bin. On PC, gcov-tool merge-stream unpacks it
+ * into the .gcda files the CORE_PGO=use build reads. */
+#include <gcov.h>
+extern const struct gcov_info *const __start_gcov_info[];
+extern const struct gcov_info *const __stop_gcov_info[];
+static void pgo_dump_fn(const void *d, unsigned n, void *arg) { fwrite(d, 1, n, (FILE*)arg); }
+static void pgo_name_fn(const char *f, void *arg) { __gcov_filename_to_gcfn(f, pgo_dump_fn, arg); }
+static void *pgo_alloc_fn(unsigned n, void *arg) { (void)arg; return malloc(n); }
+static void pgo_write(void)
+{
+   const struct gcov_info *const *info = __start_gcov_info;
+   const struct gcov_info *const *end  = __stop_gcov_info;
+   int files = 0;
+   long bytes;
+   FILE *f = fopen("sdmc:/3ds/vckit/pgo-profile.bin", "wb");
+   if (!f)
+   {
+      dlog("pgo: could not create %s", "sdmc:/3ds/vckit/pgo-profile.bin");
+      return;
+   }
+   __asm__("" : "+r"(info)); /* the compiler must not assume start == end */
+   for (; info != end; info++, files++)
+      __gcov_info_to_gcda(*info, pgo_name_fn, pgo_dump_fn, pgo_alloc_fn, f);
+   bytes = ftell(f);
+   fclose(f);
+   dlog("pgo: profile of %d source files saved: %s (%ld bytes)", files, "sdmc:/3ds/vckit/pgo-profile.bin", bytes);
+}
+#endif
 /* 0.2.1: split of the emulator's time (Kirby: ~16 ms of ~19 ms a frame on
  * the o3ds is the emulator itself). Gambatte (core-patches/time-emulator.patch)
  * times GB::runFor (everything it emulates) and LCD::update (the picture
@@ -1578,8 +1618,21 @@ int main(void)
       struct retro_system_av_info av;
       retro_get_system_info(&si);
       retro_get_system_av_info(&av);
-      dlog("core: %s %s, rom %u bytes, built with -%s", si.library_name, si.library_version,
-         (unsigned)rom_len, CORE_OPT);
+      dlog("core: %s %s, rom %u bytes, built with -%s%s", si.library_name, si.library_version,
+         (unsigned)rom_len, CORE_OPT,
+#ifdef CORE_LTO
+         " + link-time optimisation"
+#else
+         ""
+#endif
+#if defined(CORE_PGO_RECORD)
+         ", RECORDING profile (slower on purpose)"
+#elif defined(CORE_PGO_USE)
+         ", optimised with Kirby play profile"
+#else
+         ""
+#endif
+         );
       dlog("core picture %ux%u at %.4f fps, sound %.0f Hz", av.geometry.base_width,
             av.geometry.base_height, av.timing.fps, av.timing.sample_rate);
    }
@@ -1743,6 +1796,9 @@ int main(void)
       }
    }
    free(rec_buf);
+#ifdef CORE_PGO_RECORD
+   pgo_write();
+#endif
    log_flush();
    saves_write(true);
    snd_thread_stop(); /* finishes the last frame's sound first */

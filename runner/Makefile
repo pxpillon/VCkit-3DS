@@ -4,8 +4,21 @@ CORE    ?= core/gambatte_libretro_ctr.a
 ARCH    := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CORE_OPT ?= O2
 CFLAGS  := -O2 -Wall $(ARCH) -ffunction-sections -fdata-sections -D__3DS__ \
-           -I$(DEVKITPRO)/libctru/include -DCORE_OPT='"$(CORE_OPT)"'
+           -I$(DEVKITPRO)/libctru/include -DCORE_OPT='"$(CORE_OPT)"' -DVCKIT_VERSION='"$(VCKIT_VERSION)"' $(if $(filter 1,$(CORE_LTO)),-DCORE_LTO=1) \
+           $(if $(filter record,$(CORE_PGO)),-DCORE_PGO_RECORD=1) $(if $(filter use,$(CORE_PGO)),-DCORE_PGO_USE=1)
 LDFLAGS := -specs=3dsx.specs $(ARCH) -Wl,--gc-sections -L$(DEVKITPRO)/libctru/lib
+# 0.2.3: the core was compiled with -flto (build.sh CORE_LTO=1): optimise it
+# at link time with the core's own flags (Makefile.libretro, ctr)
+CORE_LTO ?= 0
+# 0.2.4: profile-guided optimisation (build.sh CORE_PGO): record links GCC's
+# profile runtime (libgcov) for the counting core
+CORE_PGO ?= off
+ifeq ($(CORE_PGO),record)
+LDFLAGS += -fprofile-generate
+endif
+ifeq ($(CORE_LTO),1)
+LDFLAGS += -flto=auto -$(CORE_OPT) -mword-relocations -fomit-frame-pointer -ffast-math
+endif
 LIBS    := $(CORE) -lcitro2d -lcitro3d -lctru -lm
 # libretro-common: helpers the core calls (file paths, file streams, strings).
 # RetroArch normally provides them; the core's own copy is used here.

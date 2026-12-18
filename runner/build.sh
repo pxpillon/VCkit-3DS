@@ -5,11 +5,24 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.2.2}"
+VERSION="${VERSION:-0.2.5}"
 # Optimisation level for the Gambatte core. Its Makefile uses O2 for the 3DS;
 # 0.1.6 tries O3 to see if it lowers the ~18 ms busy-scene frames on the o3ds.
 CORE_OPT="${CORE_OPT:-O3}"
-# CIA version: makerom allows at most 15 for the last number, so 0.1.15 was followed by 0.2.2
+# 0.2.3: link-time optimisation for the core (1 = on). The core is compiled to
+# GCC's intermediate form and optimised as one program when the runner is
+# linked, so small functions (memory reads/writes, PPU steps) can be merged
+# into the CPU loop across files. Same code, same accuracy; only speed changes.
+CORE_LTO="${CORE_LTO:-1}"
+# 0.2.4: profile-guided optimisation for the core. off | record | use.
+#  record: a slower build that counts which code paths really run and saves
+#          them on exit to sdmc:/3ds/vckit/pgo-profile.bin (see main.c pgo_write)
+#  use:    unpack runner/pgo/pgo-profile.bin (gcov-tool merge-stream) and let GCC
+#          lay out and inline the core for those paths. -fprofile-partial-training
+#          keeps code the recording never reached optimised as usual, so games
+#          other than the recorded one aren't slowed.
+CORE_PGO="${CORE_PGO:-off}"
+# CIA version: makerom allows at most 15 for the last number, so 0.1.15 was followed by 0.2.0
 IFS=. read -r MAJ MIN MIC <<< "$VERSION"
 GB_REV=c29be25df4e65241cb91830f138e2ef93a4cbdbd   # libretro/gambatte-libretro, tested
 WORK="${WORK:-$HERE/work}"
@@ -29,15 +42,38 @@ rm -f "$WORK/gb/libgambatte/src/mem/mbc7.h"
 rm -f "$WORK/gb/libgambatte/libretro/blipper_filter_bank16.h"
 for p in "$HERE"/core-patches/*.patch; do git -C "$WORK/gb" apply "$p"; done
 sed -i "s/-O[0-9s] -DNDEBUG/-$CORE_OPT -DNDEBUG/" "$WORK/gb/Makefile.libretro"
-docker run --rm -v "$WORK/gb":/src -w /src devkitpro/devkitarm:latest \
-  sh -c "make -f Makefile.libretro platform=ctr clean >/dev/null && make -f Makefile.libretro platform=ctr -j$(nproc)"
+if [ "$CORE_LTO" = 1 ]; then
+  # ctr block of Makefile.libretro: compile with -flto, archive with gcc-ar
+  # (plain ar can't index LTO objects)
+  sed -i 's|^   CFLAGS += -Wall -mword-relocations$|   CFLAGS += -Wall -mword-relocations -flto|' "$WORK/gb/Makefile.libretro"
+  sed -i 's|^   AR = $(DEVKITARM)/bin/arm-none-eabi-ar$(EXE_EXT)$|   AR = $(DEVKITARM)/bin/arm-none-eabi-gcc-ar$(EXE_EXT)|' "$WORK/gb/Makefile.libretro"
+  grep -q -- "-mword-relocations -flto" "$WORK/gb/Makefile.libretro"
+  grep -q "arm-none-eabi-gcc-ar" "$WORK/gb/Makefile.libretro"
+fi
+PGO_FLAGS=""
+case "$CORE_PGO" in
+  off) ;;
+  record) PGO_FLAGS="-fprofile-generate -fprofile-info-section=gcov_info -fprofile-update=single" ;;
+  use) PGO_FLAGS="-fprofile-use -fprofile-partial-training -Wno-missing-profile"
+       [ -f "$HERE/pgo/pgo-profile.bin" ] || { echo "no runner/pgo/pgo-profile.bin"; exit 1; } ;;
+  *) echo "CORE_PGO must be off, record or use"; exit 1 ;;
+esac
+if [ -n "$PGO_FLAGS" ]; then
+  sed -i "s|^   CFLAGS += -Wall -mword-relocations\(.*\)$|   CFLAGS += -Wall -mword-relocations\1 $PGO_FLAGS|" "$WORK/gb/Makefile.libretro"
+  grep -q -- "$PGO_FLAGS" "$WORK/gb/Makefile.libretro"
+fi
+mkdir -p "$HERE/pgo"
+docker run --rm -v "$WORK/gb":/src -v "$HERE/pgo":/pgo:ro -w /src devkitpro/devkitarm:latest \
+  sh -c "make -f Makefile.libretro platform=ctr clean >/dev/null && find . -name '*.gcda' -delete &&
+         if [ $CORE_PGO = use ]; then cp /pgo/pgo-profile.bin /tmp/p.bin && /opt/devkitpro/devkitARM/bin/arm-none-eabi-gcov-tool merge-stream /tmp/p.bin && find /src -name '*.gcda' | head -40; fi &&
+         make -f Makefile.libretro platform=ctr -j$(nproc)"
 cp "$WORK/gb/gambatte_libretro_ctr.a" "$HERE/core/"
 # The helpers the core expects its host to provide (RetroArch has them built in)
 rm -rf "$HERE/core/libretro-common"
 cp -r "$WORK/gb/libgambatte/libretro-common" "$HERE/core/"
 
 # 2. The runner (the VCkit menu joins once the core runs smoothly)
-$DOCKER sh -c "cd /src/runner && make clean >/dev/null && make CORE_OPT=$CORE_OPT"
+$DOCKER sh -c "cd /src/runner && make clean >/dev/null && make CORE_OPT=$CORE_OPT CORE_LTO=$CORE_LTO CORE_PGO=$CORE_PGO VCKIT_VERSION=$VERSION"
 
 # 3. The CIA
 T="$WORK/cia"; rm -rf "$T"; mkdir -p "$T/romfs/vckit"

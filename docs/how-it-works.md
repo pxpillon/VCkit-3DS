@@ -883,6 +883,24 @@ Found by reading the core, each checked on PC against the unpatched core before 
 - Found along the way: the original core crashes when a game writes to the cartridge EEPROM port and the cart
   has no EEPROM (seen once with random code; real games shouldn't do that). Not changed.
 
+### Tests of 0.1.2 on Roxy's o3ds
+
+- **Game list and per-game logs work:** the Kerorican log shows "2 WonderSwan games found", the game picked
+  at 3.3 s, and its own `.txt` / `.wav` in `ws-logs/`.
+- **Pacing fix (0.1.1) works:** both games now run ~76 WonderSwan frames a second (75.47 is full speed) almost
+  all the time, with the sound queue almost never running dry. Before, Kerorican fell to ~58 (slow motion).
+- **But the picture is choppy in heavy scenes:** the speed is kept by hiding frames, so fewer new pictures
+  reach the screen. Kerorican's later gameplay: ~28-40 new pictures a second (of 60); Klonoa: ~40-50.
+  Per WonderSwan frame: drawn ~15-17 ms, hidden (CPU only) ~7-10 ms, so drawing the picture is ~6-8 ms and
+  the CPU core ~7-10 ms. Smooth play needs everything under 13.2 ms, i.e. about 40% less work.
+- **The 0.1.1 speed patches did little on the 3DS:** about the same times as 0.1.0 in similar scenes, though
+  the PC benchmark showed 20-30% faster drawing. A PC benchmark doesn't predict the 3DS's ARM11 (small caches,
+  slow memory), so the next speed work has to be measured on the 3DS itself (profile-guided optimisation, a
+  sampling profiler).
+- **Spikes:** a few times a minute the core takes ~22 ms per frame for a second or so (the 4-frame cap is hit,
+  "behind" goes up, sound runs dry 1-5 times). These look like heavy moments in the game itself; not yet
+  traced.
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

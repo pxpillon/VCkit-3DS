@@ -83,8 +83,8 @@ What already exists, and how each VCkit piece is normally done.
 - Android refuses updates signed with a different key ("App not installed").
 - Standard practice: one long-lived keystore (25+ years), backed up offline, given to CI through
   encrypted secrets (base64 keystore + passwords), never committed in plain form.
-- Current VCkit APKs use a debug key that exists only in one cloud session. This must be replaced before
-  more people install it.
+- VCkit now does this: GitHub Actions signs release APKs with the key from repo secrets (see signing.md).
+  It's the same key the first APKs used, so updates install over them.
 
 ## Sources
 

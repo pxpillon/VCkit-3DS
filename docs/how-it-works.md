@@ -1,0 +1,248 @@
+# How VCkit works (code guide)
+
+What each part of the code does, and why it was built that way. For what other tools do and the
+sources behind each choice, see [research.md](research.md). For app signing, see [signing.md](signing.md).
+
+## The big picture
+
+```
+ Tablet (VCkit app)                                   3DS
+ ──────────────────                                   ───
+ ROM + art + settings + save
+        │  bannertool + makerom (run on the tablet)
+        ▼
+   game.cia  ── QR code / FBI push ──►  FBI or 3dsdl installs it
+                                         │
+                                         ▼
+                                    HOME Menu icon → patched Snes9x
+                                    boots the ROM packed inside the CIA
+
+ My 3DS tab  ◄──── Wi-Fi (UDP + HTTP) ────  VCkit Link (companion app)
+```
+
+Three pieces:
+
+1. **The game CIA.** A patched Snes9x 3DS emulator with one ROM packed inside it. It has its own
+   icon, banner, name and title ID, and starts straight into the game, like Virtual Console.
+2. **The VCkit app** (Android, Flutter). It scans your ROMs, builds the CIA on the tablet, and
+   sends it to the 3DS.
+3. **VCkit Link** (3DS, C). A small app that lets the tablet see what's on the 3DS.
+
+## Repository map
+
+| Folder | What's in it |
+|---|---|
+| `app/` | The VCkit Android app (Flutter/Dart). |
+| `app/assets/templates/snes9x/` | The emulator "template": the patched Snes9x (`snes9x.elf`), its `app.rsf` and base romfs. The app adds a ROM and art to this for every game. |
+| `app/assets/companion/` | A copy of VCkit Link's CIA and its version, so the app can send it by QR. |
+| `app/android/app/src/main/jniLibs/arm64-v8a/` | makerom and bannertool compiled for Android, plus the C++ library they need. |
+| `companion/` | VCkit Link source (`source/main.c`), build script and a prebuilt CIA. |
+| `proof/snes9x/` | How the emulator template is built: `build.sh` (full build), `vckit-autoboot.patch` (all our emulator changes), `inject.sh` (a per-game build on a PC, the same steps the app runs). |
+| `proof/android/` | `build-tools.sh`: cross-compiles makerom and bannertool for Android. |
+| `.github/workflows/android.yml` | Builds, tests and signs the APK on GitHub. |
+
+## 1. The game CIA
+
+### What's inside
+
+| Part | Comes from | Why |
+|---|---|---|
+| Code (`.elf`) | matbo87's Snes9x 3DS fork + our patch | It's the fastest SNES emulator on an old 3DS. bubble2k16's original no longer compiles with current libctru. |
+| `romfs:/vckit/<rom>.sfc` | Your ROM | The emulator reads it from inside the CIA, so the game needs no files on the SD card. |
+| `romfs:/vckit/defaults.txt` | Starting video settings (optional) | See "Starting settings" below. |
+| `romfs:/vckit/save.srm` + `save.txt` | An imported save (optional) | See "Save import" below. |
+| Icon/name (SMDH), banner (BNR) | Made by the app with bannertool | What the HOME Menu shows. |
+| Title ID `00040000` + unique ID | Picked by the app | Every game needs its own ID, or installs would replace each other. |
+
+### The emulator patch (`proof/snes9x/vckit-autoboot.patch`)
+
+All changes are in `source/3dsmain.cpp`. Snes9x otherwise runs unchanged.
+
+- **`vckitDetect()`** runs once at startup:
+  - It looks for a ROM in `romfs:/vckit/`. If there isn't one, this is a plain Snes9x and nothing below happens.
+  - It reads `defaults.txt` and `save.txt` while romfs is open.
+  - It finds this CIA's title ID (`APT_GetProgramID`) and makes the per-game folder
+    `sdmc:/3ds/snes9x_3ds/vckit/<TitleID>/`.
+  - It carries over settings from older VCkit versions (0.2/0.3 named the file after the ROM), and
+    starts `game.cfg` from plain Snes9x's settings for that ROM, if any.
+  - It decides whether starting settings need applying, and imports a packed save (see below).
+- **Settings paths.** `settingsGetGlobalConfigPath` and `settingsGetGameConfigPath` point to the
+  per-game folder in a VC build.
+  - **Why:** plain Snes9x keeps one global `settings.cfg`. Every VC game would share it, so a
+    screen change in Super Mario RPG changed Yoshi's Island too. That was the bug in VCkit 0.1.
+- **`vckitApplyDefaults()`** writes the starting choices (screen, stretch, filter) into the settings.
+  Then it records the stamp in `defaults.applied`.
+- **`vckitAutoBoot()`** loads the packed ROM and goes straight to the game instead of the file menu.
+  It also skips Snes9x's update check.
+- **`vckitImportSave()`** puts an imported save in place (see below).
+
+### Files a VC game uses on the SD card
+
+| Path | What |
+|---|---|
+| `3ds/snes9x_3ds/vckit/<TitleID>/settings.cfg` | This game's "global" Snes9x settings. |
+| `3ds/snes9x_3ds/vckit/<TitleID>/game.cfg` | This game's per-game Snes9x settings. |
+| `3ds/snes9x_3ds/vckit/<TitleID>/defaults.applied` | Stamp of the last starting settings applied. |
+| `3ds/snes9x_3ds/vckit/<TitleID>/save.applied` | Stamp of the last imported save. |
+| `3ds/snes9x_3ds/saves/<rom name>.srm` | The game's save. This is the normal Snes9x save folder, shared with plain Snes9x. |
+| `….srm.bak`, `savestates/<rom>.auto.frz.bak` | Backups made when a save is imported. |
+
+### Stamps: why rebuilding doesn't undo your changes
+
+Starting settings and imported saves both carry a `Stamp=` number: a checksum of their contents.
+The 3DS applies them only when the stamp differs from the one it last applied.
+
+- Rebuild with the **same** choices or save: the stamp is the same, so your in-game changes and
+  progress are left alone.
+- Pick **new** choices or a different save: the stamp changes, so they're applied once.
+
+### Starting settings
+
+- **Why a separate file:** Snes9x reads its `.cfg` files line by line in a fixed order (`fscanf`).
+  The app can't write half a settings file, so it writes `defaults.txt` and the emulator merges it in.
+
+### Save import
+
+- **Format:** RetroArch's Snes9x core and Snes9x 3DS both store a save as a plain copy of the cartridge's
+  save memory, of the same size. So the file moves over as-is. Snes9x also skips a 512-byte header if
+  there is one.
+- **How it lands, safely:**
+  1. The save is first written to a temporary file.
+  2. Only if that worked, the old `.srm` becomes `.srm.bak`.
+  3. Any auto-resume state is also set aside as `.bak`. Loading it would put the old save back in memory.
+  4. The temporary file is renamed into place.
+
+  A failed copy never costs you the current save.
+
+## 2. The VCkit app (`app/lib/`)
+
+### Running makerom and bannertool on Android
+
+- They are compiled for Android (`proof/android/build-tools.sh`) and shipped as `libmakerom.so` and
+  `libbannertool.so`.
+- **Why the `lib….so` names:** Android only lets apps run files from their native library folder, and
+  it only unpacks files named like libraries there. `useLegacyPackaging` / `extractNativeLibs`
+  make sure they're unpacked.
+- `MainActivity.kt` tells Dart where that folder is (method channel `vckit/native`).
+- `builder.dart` starts them as separate processes, with `LD_LIBRARY_PATH` set so they find `libc++_shared.so`.
+  - **Why separate processes:** a crash or `exit()` inside makerom can't take the app down with it.
+
+### Files
+
+| File | What it does |
+|---|---|
+| `main.dart` | Starts the app; three tabs: Games, My CIAs, My 3DS. |
+| `app_state.dart` | Shared state: settings (ROM folder, IPs), the game list, built CIAs, the web server. It also unpacks the bundled VCkit Link CIA. |
+| `core/roms.dart` | Finds games: scans a folder, including inside `.zip` files. It reads zips as a stream, so big zips don't fill memory. It also turns file names into clean titles ("Super Mario RPG - Legend of the Seven Stars (USA)" → title + subtitle). |
+| `core/art.dart` | Draws the 48×48 icon and 256×128 banner with Flutter's canvas. It makes a VC-style banner with a system/year plate, or uses your own picture. |
+| `core/builder.dart` | Builds a CIA (steps below). It also picks title IDs and version numbers. |
+| `core/start_settings.dart` | The starting video settings and their `defaults.txt` + stamp. |
+| `core/saves.dart` | Finds RetroArch saves for a game, checks their size, and makes the save stamp. |
+| `core/library.dart` | Built CIAs: `<id>.cia` + `<id>.json` (details) + `<id>.png` (icon), in the app's own folder. |
+| `core/sender.dart` | The little web server FBI downloads from, and "push to FBI". |
+| `core/link.dart` | Talks to VCkit Link: finds the 3DS, reads its game list, decodes icons. |
+| `ui/*.dart` | The screens. |
+
+### Building a CIA (`CiaBuilder.build`)
+
+1. Copy the emulator template out of the app's assets (only when the template changed).
+2. Read the ROM, take its checksum (CRC32), and pick a unique ID.
+3. Make a romfs folder: template files + the ROM + `defaults.txt` / `save.srm` if chosen.
+4. bannertool: icon + names → `icon.smdh`; banner picture + sound → `banner.bnr`.
+5. makerom: elf + romfs + icon + banner → `.cia`, with the unique ID, a product code, and the version.
+6. Save it in the library, and remove older builds of the same game.
+
+### Title IDs (`pickUniqueId`)
+
+- The ID is based on the ROM's checksum, in the range `0xC0000`–`0xEFFFF`, so the same game always
+  gets the same ID and a rebuild installs over the old one.
+- If two different games land on the same number, the second moves to the next free ID. The library
+  remembers which ROM has which ID.
+- Builds from before checksums were saved are matched by ROM file name, so they keep their ID.
+- **Why that range:** it's away from the IDs homebrew usually uses. The hand-made test CIAs used
+  `0xF7C0x`, and VCkit Link uses `0xF7C10`.
+
+### Version numbers (`versionFor`)
+
+- Each rebuild of a game gets the next version (1.0.0, 1.0.1, …).
+- **Why:** installers and the HOME Menu treat a higher version as an update. It might also help refresh a
+  cached icon, but that's unconfirmed.
+
+### Sending to the 3DS
+
+- **QR code:** the app runs a small web server (ports 8080–8089) that only serves `.cia` files from
+  its own library folder. The QR code holds the download link, and FBI or 3dsdl scans it.
+- **Push to FBI:** connects to FBI's "Receive URLs" screen (port 5000). It sends a 4-byte length plus the
+  links, then waits for FBI's one-byte "done".
+- **Note:** FBI deletes a game before reinstalling it, so its icon moves on the HOME Menu. 3dsdl updates
+  in place.
+
+### Finding saves (`findSaves`)
+
+- It looks next to the ROM, in `RetroArch/saves` (and one level of core folders), and in RetroArch's
+  `Android/data` folders. Android 11+ usually blocks other apps from reading those last ones, which is
+  why "Pick a save file" exists.
+- It matches both the ROM's name and the zip's name, because RetroArch names a save after the file it opened.
+
+## 3. VCkit Link (`companion/source/main.c`)
+
+### How the tablet finds the 3DS
+
+1. The tablet sends `VCKIT?` by UDP broadcast to port 17501.
+2. VCkit Link answers `VCKIT! 17500 <api version>` straight back to the tablet.
+3. "Type address" is the fallback for networks that block broadcasts.
+
+- **Why this way round:** receiving broadcasts on Android needs extra permissions, and some phones
+  ignore them anyway. Sending a broadcast and getting a normal reply avoids that. devkitPro's 3dslink
+  does the same.
+
+### What it answers (HTTP on port 17500)
+
+| Request | Answer |
+|---|---|
+| `GET /info` | `{"app":"VCkit Link","api":1}`. Used to check it's really VCkit Link. |
+| `GET /titles` | Every installed SD app: ID, version, product code, name, long name, publisher. |
+| `GET /smdh/<16-hex title id>` | That title's raw SMDH (names + icons). The tablet decodes the 48×48 icon. |
+
+### How it reads installed games
+
+- `AM_GetTitleList` lists installed titles. Each one's SMDH is read through
+  `ARCHIVE_SAVEDATA_AND_CONTENT`, the same way FBI's title list does it.
+- **Why not FTP:** installed games on the SD card are encrypted per console. Over FTP you only see ID
+  numbers as folder names, with no names or icons.
+
+### The tablet decides which games are VCkit's
+
+- Product code starting `CTR-P-V` + unique ID in VCkit's range.
+- "Up to date" compares the 3DS version with the newest build in the app.
+
+### Lessons from real hardware (all fixed)
+
+- **Close connections gently.** Closing a socket right after sending can drop data the 3DS hasn't sent
+  yet. Azahar uses the PC's network and never showed this. Link now shuts down its side, waits for the
+  tablet to hang up, then closes.
+- **One request at a time.** Link answers requests in turn. The tablet used to ask for every icon at once
+  and many were turned away. Icons now queue on the tablet with retries, and Link keeps a longer waiting line.
+- **Version the download name.** A QR reinstall of Link once didn't update it. The bundled copy is now
+  served as `vckit-link-<version>.cia`, so a new version is always a new download. My 3DS also says
+  when Link on the 3DS is out of date.
+- **`SO_REUSEADDR`:** lets Link reopen its port right after a restart.
+
+## Building everything
+
+| What | How |
+|---|---|
+| Emulator template | `proof/snes9x/build.sh` (Docker `devkitpro/devkitarm`). Then copy the built `.elf` (stripped) to `app/assets/templates/snes9x/snes9x.elf` and raise `templateVersion` in `builder.dart`, so phones refresh their copy. |
+| makerom / bannertool for Android | `NDK=… proof/android/build-tools.sh`, then copy to `jniLibs/arm64-v8a/lib*.so`. |
+| VCkit Link | `companion/build.sh`. The version comes from `companion/VERSION`. It also updates the copy in `app/assets/companion/`. |
+| APK | `flutter build apk --release` in `app/`, or GitHub Actions (signed with the key in repo secrets; see signing.md). |
+
+## Testing
+
+- `app/test/roms_test.dart`: name cleanup, ID picking and collisions, versions, settings and save stamps,
+  save size checks, VCkit game detection.
+- **Azahar** (3DS emulator, built from source in the dev container): used to test file logic
+  (settings folders, stamps, save import) and VCkit Link's replies.
+  - It draws this Snes9x garbled, which is a known issue.
+  - Its networking behaves like a PC, so a pass there isn't proof for a real 3DS.
+- **Real 3DS (o3ds, Luma):** what we test on before calling anything done.

@@ -8,7 +8,6 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
 
 | VCkit setting | Snes9x 3DS | RetroArch 3DS |
 |---|---|---|
-| Game screen (top / bottom) | `GameScreen` | `video_3ds_lcd_bottom` |
 | Screen size | `ScreenStretch` (1:1, 4:3, CRT, fit, full) | `aspect_ratio_index`, `video_scale_integer` |
 | Filter (sharp / smooth) | `ScreenFilter` (sharp, smooth, balanced) | `video_smooth` (on/off) |
 | 3D | `Intensity3D`, `Disable3DSlider` | `video_3ds_display_mode` (3D, 2D 400px, 2D 800px) |
@@ -26,7 +25,7 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
 
 ## Only one emulator has it (the menu shows it only for that system)
 
-- **SNES only:** crop / overscan, scanlines, frame skip, force 60 FPS, palette fix, Mode 7 filter,
+- **SNES only:** game on the bottom screen (`GameScreen`), crop / overscan, scanlines, frame skip, force 60 FPS, palette fix, Mode 7 filter,
   enhanced resolution (512px), MSU-1 volume, RetroAchievements, themes/fonts.
 - **Game Boy only (Gambatte):** GB colours/palette, GBC colour correction (left at default), frame
   blending (`gambatte_mix_frames`), hardware mode (GB/GBC/GBA), boot logo, link cable.
@@ -34,6 +33,10 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
   (too slow on an o3ds), shaders (the 3DS has none), updater, file browser.
 
 ## Notes
+
+- RetroArch's `video_3ds_lcd_bottom` only turns the bottom screen's backlight on or off
+  (`ctr_set_bottom_screen_enable`, a `gsp::Lcd` call). The game is always drawn on the top screen.
+  Putting a GB game on the bottom screen would need a change to RetroArch's 3DS video driver.
 
 - Snes9x's "balanced" filter has no match in RetroArch. The menu can offer sharp/smooth for both
   and keep "balanced" as an extra for SNES.

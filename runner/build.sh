@@ -22,6 +22,12 @@ CORE_LTO="${CORE_LTO:-1}"
 #          keeps code the recording never reached optimised as usual, so games
 #          other than the recorded one aren't slowed.
 CORE_PGO="${CORE_PGO:-off}"
+# devkitARM's GCC 16.1 crashes (lto1 segfault in input_symtab, at the final
+# link) when the core is both LTO and -fprofile-use, with or without
+# -fprofile-partial-training. So a "use" build is without LTO. The profile
+# still fits: it was recorded with LTO on, but GCC instruments each file
+# before LTO, and the use build gives no mismatch warnings.
+[ "$CORE_PGO" = use ] && CORE_LTO=0
 # CIA version: makerom allows at most 15 for the last number, so 0.1.15 was followed by 0.2.0
 IFS=. read -r MAJ MIN MIC <<< "$VERSION"
 GB_REV=c29be25df4e65241cb91830f138e2ef93a4cbdbd   # libretro/gambatte-libretro, tested
@@ -54,7 +60,7 @@ PGO_FLAGS=""
 case "$CORE_PGO" in
   off) ;;
   record) PGO_FLAGS="-fprofile-generate -fprofile-info-section=gcov_info -fprofile-update=single" ;;
-  use) PGO_FLAGS="-fprofile-use -fprofile-partial-training -Wno-missing-profile"
+  use) PGO_FLAGS="${PGO_USE_FLAGS:--fprofile-use -fprofile-partial-training -Wno-missing-profile}"
        [ -f "$HERE/pgo/pgo-profile.bin" ] || { echo "no runner/pgo/pgo-profile.bin"; exit 1; } ;;
   *) echo "CORE_PGO must be off, record or use"; exit 1 ;;
 esac
@@ -73,7 +79,7 @@ rm -rf "$HERE/core/libretro-common"
 cp -r "$WORK/gb/libgambatte/libretro-common" "$HERE/core/"
 
 # 2. The runner (the VCkit menu joins once the core runs smoothly)
-$DOCKER sh -c "cd /src/runner && make clean >/dev/null && make CORE_OPT=$CORE_OPT CORE_LTO=$CORE_LTO CORE_PGO=$CORE_PGO VCKIT_VERSION=$VERSION"
+$DOCKER sh -c "cd /src/runner && make clean >/dev/null && make CORE_OPT=$CORE_OPT CORE_LTO=$CORE_LTO CORE_PGO=$CORE_PGO VCKIT_VERSION=$VERSION PGO_USE_FLAGS='$PGO_FLAGS'"
 
 # 3. The CIA
 T="$WORK/cia"; rm -rf "$T"; mkdir -p "$T/romfs/vckit"

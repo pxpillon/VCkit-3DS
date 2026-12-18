@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.3 / 0.2.4)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.5)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -639,6 +639,13 @@ inside stays MIT.
   "partial training" keeps code the recording never reached optimised normally, so other games aren't slowed.
   The record -> unpack -> use round trip was tested on PC first (host GCC 13, same flags).
   The CIA version now comes from `build.sh VERSION` (`-DVCKIT_VERSION`).
+  Results: 0.2.3 (LTO) took Kirby from ~51.1 to ~52.2 FPS (emulator ~15.3 -> ~14.8 ms). The 0.2.4 recording ran
+  at ~16 FPS (counting slows it, as expected) for ~4 minutes of Kirby and saved 33 files (100,600 bytes), now in
+  `runner/pgo/pgo-profile.bin`. Building with it and LTO together crashes devkitARM's GCC 16.1 (`lto1`
+  segfault in `input_symtab` at the final link, with or without partial training). So 0.2.5 is PGO
+  without LTO, and `build.sh` turns LTO off for `CORE_PGO=use` on its own. The profile still fits: GCC
+  instruments each file before LTO, and the build gives no mismatch or missing-profile warnings
+  (checked with `-Wmissing-profile`). Which of the two is faster (0.2.3 LTO or 0.2.5 PGO) is for the log to say.
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

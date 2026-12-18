@@ -16,6 +16,9 @@ CORE_PGO ?= off
 ifeq ($(CORE_PGO),record)
 LDFLAGS += -fprofile-generate
 endif
+ifeq ($(CORE_PGO),use)
+LDFLAGS += $(PGO_USE_FLAGS)
+endif
 ifeq ($(CORE_LTO),1)
 LDFLAGS += -flto=auto -$(CORE_OPT) -mword-relocations -fomit-frame-pointer -ffast-math
 endif

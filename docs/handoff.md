@@ -39,7 +39,7 @@ back to Private (Settings > Danger Zone > Change visibility) when she's done. Cl
   off-beat. History of each build is in how-it-works.md section 6.
 - Closing got faster after 1.0.5 (Roxy confirmed 2026-12-18).
   Tapping the bottom screen crashed once (RetroArch's 3DS bottom-screen touch menu). Startup slow.
-- **Test 1.0.10 (2026-12-18): works on her o3ds** (Roxy: "No way it works"; details pending): game on either screen (tap
+- **Test 1.0.10 (2026-12-18): works on her o3ds** (Roxy: "No way it works"; speed same as top screen, no slowdown): game on either screen (tap
   the bottom screen to swap), RetroArch's touch menu off (the tap crash), RetroArch menu on
   L+R+Start+Select. See how-it-works.md section 6. Next after her test: the VCkit menu.
 - Colour correction: leave at Gambatte default (her call, it's taste).

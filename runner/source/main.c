@@ -21,7 +21,7 @@
 #include <math.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.15"
+#define RUNNER_VERSION "0.2.0"
 
 static void dlog(const char *fmt, ...); /* the debug log, below */
 #define USE_CORE1_SOUND 0

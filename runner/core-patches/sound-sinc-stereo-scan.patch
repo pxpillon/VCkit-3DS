@@ -1,0 +1,78 @@
+--- a/libgambatte/libretro/blipper.c
++++ b/libgambatte/libretro/blipper.c
+@@ -173,6 +173,49 @@
+    blip->output_avail = target_output;
+ }
+ 
++/* VCkit: both channels of an interleaved stereo buffer in one pass.
++ * Same result as two blipper_push_samples(..., 2) calls (one per channel),
++ * but each raw sample is loaded and compared once as a 32-bit word: at
++ * Gambatte's ~2 MHz most samples repeat, so the scan itself was the cost
++ * (~3 ms a frame on the o3ds in double-speed games), not the filter taps.
++ * data: low 16 bits = left, high 16 bits = right (little-endian). */
++void blipper_push_samples_stereo(blipper_t *left, blipper_t *right,
++      const uint32_t *data, unsigned samples)
++{
++   unsigned s, pos_l = 0, pos_r = 0;
++   uint32_t last = (uint32_t)(uint16_t)left->last_sample |
++         ((uint32_t)(uint16_t)right->last_sample << 16);
++
++   for (s = 0; s < samples; s++)
++   {
++      uint32_t val = data[s];
++      if (val != last)
++      {
++         uint32_t diff = val ^ last;
++         if (diff & 0xffffu)
++         {
++            blipper_push_delta(left, (blipper_long_sample_t)(int16_t)val -
++                  (blipper_long_sample_t)(int16_t)last, s + 1 - pos_l);
++            pos_l = s + 1;
++         }
++         if (diff >> 16)
++         {
++            blipper_push_delta(right, (blipper_long_sample_t)(int16_t)(val >> 16) -
++                  (blipper_long_sample_t)(int16_t)(last >> 16), s + 1 - pos_r);
++            pos_r = s + 1;
++         }
++         last = val;
++      }
++   }
++
++   left->phase  += samples - pos_l;
++   right->phase += samples - pos_r;
++   left->output_avail  = (left->phase  + left->phases  - 1) >> left->phases_log2;
++   right->output_avail = (right->phase + right->phases - 1) >> right->phases_log2;
++   left->last_sample  = (blipper_sample_t)(int16_t)last;
++   right->last_sample = (blipper_sample_t)(int16_t)(last >> 16);
++}
++
+ void blipper_push_samples(blipper_t *blip, const blipper_sample_t *data,
+       unsigned samples, unsigned stride)
+ {
+--- a/libgambatte/libretro/blipper.h
++++ b/libgambatte/libretro/blipper.h
+@@ -114,6 +114,10 @@
+  * This can be used to push interleaved stereo data to two independent
+  * blippers.
+  */
++/* VCkit: both channels at once; see blipper.c. */
++void blipper_push_samples_stereo(blipper_t *left, blipper_t *right,
++      const uint32_t *data, unsigned samples);
++
+ void blipper_push_samples(blipper_t *blip, const blipper_sample_t *delta,
+       unsigned samples, unsigned stride);
+ 
+--- a/libgambatte/libretro/libretro.cpp
++++ b/libgambatte/libretro/libretro.cpp
+@@ -340,8 +340,8 @@
+    if (!frames)
+       return;
+ 
+-   blipper_push_samples(resampler_l, samples + 0, frames, 2);
+-   blipper_push_samples(resampler_r, samples + 1, frames, 2);
++   /* VCkit: one pass for both channels (was one blipper_push_samples per channel) */
++   blipper_push_samples_stereo(resampler_l, resampler_r, (const uint32_t*)samples, frames);
+ }
+ 
+ static void audio_resampler_deinit(void)

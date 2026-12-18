@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.15)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.2.0)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -582,6 +582,15 @@ inside stays MIT.
   adds the table and hands it to `blipper_new()` with `BLIP_TAPS` 16: half the multiply-adds per sound change
   (Kirby: ~2.8 ms -> ~1.4 ms expected per frame). Trade-off: a slightly wider roll-off near the top of the
   audible range.
+  Result (Roxy's 0.1.15 Kirby log): sounds fine, but the resampler still took ~3 ms a frame. So the taps were
+  not the cost: the scan was. Gambatte hands over ~35,000 raw samples a frame (~2 MHz) and blipper scanned them
+  twice, once per channel, as 16-bit values.
+- **One-pass stereo scan (0.2.0).** `core-patches/sound-sinc-stereo-scan.patch` adds
+  `blipper_push_samples_stereo()`: it reads each raw sample once as one 32-bit word (left in the low half,
+  right in the high half) and only does work when the word changes. A PC test fed both versions 40 frames
+  of random stepped sound: the output was identical, sample for sample. In gameplay Kirby's emulator part is
+  ~16 ms on its own, so this alone won't reach a steady 60 there; it removes most of the ~3 ms sound share.
+  (Version jumps from 0.1.15 to 0.2.0 because makerom allows at most 15 for the last number.)
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

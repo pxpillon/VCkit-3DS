@@ -729,7 +729,7 @@ inside stays MIT.
 - Not yet: SGB sound, overlay images, aspect ratio choices, button combos, the FPS
   counter is always on in test builds.
 
-## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.4)
+## 9. The WonderSwan runner (`wsrunner/`): Beetle Cygne without RetroArch (test 0.1.5)
 
 Roxy's next console after Game Boy (2026-12-19): WonderSwan ran badly in RetroArch on her o3ds. The core is
 **Beetle Cygne** (libretro/beetle-wswan-libretro, Mednafen's WonderSwan, GPLv2, plain C), pinned at commit
@@ -970,6 +970,43 @@ What it says:
 - **CPU-side measuring** (`zz-measure.patch`): in one hidden frame of 8, the time inside `v30mz_execute`
   and inside the sound updates, and the rest of the frame; every second, the memory writes, slow memory
   reads (bank 1 / not the fast path), port writes and reads, sound updates and sound steps per frame.
+
+### What 0.1.4 measured, and a faster V30 CPU (0.1.5)
+
+0.1.4 logs (gameplay seconds; Roxy also switched games with X, which worked):
+
+| | Kerorican | Klonoa |
+|---|---|---|
+| Drawn / hidden frame | 17.1 / 9.4 ms | 16.9 / 8.6 ms |
+| Drawing (drawn - hidden): 0.1.3 -> 0.1.4 | 7.7 -> 7.7 ms | 8.7 -> 8.3 ms |
+| Layers: background, foreground, sprites, colour pass | 3.3, 1.8, 1.1, 1.3 ms | 2.7, 3.7, 1.0, 1.0 ms |
+| Hidden frame, sampled: inside the V30 CPU / the rest | 9.5 / 1.0 ms | 8.3 / 1.4 ms |
+| Sound updates (inside the CPU part) | 0.7 ms | 0.5 ms |
+| V30 instructions; memory writes per frame | 5,620; 3,250 | 5,620; 2,340 |
+
+- **The 0.1.4 drawing changes were about neutral** on the 3DS (sprites ~0.2 ms faster, the rest within scene
+  differences; mispredicted branches went up in Kerorican). Kept, since they're exact and not slower.
+- **The V30 CPU interpreter is the biggest single cost:** ~8 ms of a hidden frame, and a drawn frame is a
+  hidden frame plus drawing. (The sampled times include ~1 ms of clock reads.) A PC test with a small V30
+  loop (load, add, store, inc, dec, jnz) gives the same ratio as the 3DS: ~110-140 host instructions per V30
+  instruction. callgrind showed where: a function call into the opcode switch for every instruction (it
+  couldn't be inlined because prefix bytes call it recursively), the interrupt check as a call into
+  interrupt.c, a bank check for every byte fetched, and three function calls for every memory write.
+
+**0.1.5 (`core-patches/v30-speed.patch`):**
+- `DoOP` (the opcode switch) is inlined into the main loop. Prefix bytes (segment, LOCK, REP) hand the next
+  instruction to `DoOP_prefixed`, a normal function with its own copy, so the inlining isn't recursive.
+- The interrupt check before each instruction is inline (it reads `IOn_Cache` / `IVector_Cache`, made
+  visible from interrupt.c) instead of a call.
+- Memory reads are one table lookup for every bank (`vckit_rom_page[0]` = internal RAM, `[1]` = NULL for
+  cartridge SRAM, which still goes through the normal function, `[2-15]` = ROM).
+- Writes to internal RAM are done inline (`vckit_ram_write`): the same steps in the same order as
+  `WriteMemCore` (sound catches up if the write hits its wave table, the byte, the tile cache entry marked
+  stale, the colour palette RAM).
+- Checked: 299 random-code ROMs, same picture, sound and RAM as the original core; the game-switch test
+  (197 ROMs) the same. On PC the V30 loop test needs 25% fewer instructions (3.37 M -> 2.52 M a frame).
+- What's left per instruction is mostly the flag work: every add/inc stores six flag values (carry,
+  overflow, aux, sign, zero, parity). Changing that (lazy flags) would be a much bigger rewrite.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

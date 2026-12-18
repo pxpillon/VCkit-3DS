@@ -1,0 +1,222 @@
+diff --git a/mednafen/wswan/interrupt.c b/mednafen/wswan/interrupt.c
+index 11e1140..597dbda 100644
+--- a/mednafen/wswan/interrupt.c
++++ b/mednafen/wswan/interrupt.c
+@@ -11,9 +11,9 @@ static uint8 IVectorBase;
+ static const uint8 LevelTriggeredMask = (1U << WSINT_SERIAL_RECV);
+ static uint8 IAsserted;
+ 
+-static bool IOn_Cache;
++bool IOn_Cache; /* VCkit (v30-speed.patch): read inline by v30mz.c */
+ static uint32 IOn_Which;
+-static uint32 IVector_Cache;
++uint32 IVector_Cache;
+ 
+ static void RecalcInterrupt(void)
+ {
+diff --git a/mednafen/wswan/sound.c b/mednafen/wswan/sound.c
+index 8b677e9..9ea0311 100644
+--- a/mednafen/wswan/sound.c
++++ b/mednafen/wswan/sound.c
+@@ -41,7 +41,7 @@ static uint8 output_control;
+ 
+ static int32 sweep_8192_divider;
+ static uint8 sweep_counter;
+-static uint8 SampleRAMPos;
++uint8 SampleRAMPos; /* VCkit (v30-speed.patch): read inline by v30mz.c */
+ 
+ static int32 sample_cache[4][2];
+ 
+diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
+index 6559ca1..2e8c8c4 100644
+--- a/mednafen/wswan/v30mz.c
++++ b/mednafen/wswan/v30mz.c
+@@ -361,22 +361,58 @@ void WSwan_writeport(uint32 IOPort, uint8 V);
+ 
+ static INLINE uint8 cpu_readmem20(uint32 A)
+ {
+-   if(vckit_fast_mem)
++   if(__builtin_expect(vckit_fast_mem, 1))
+    {
+-      uint32 bank = (A >> 16) & 0xF;
+-      if(bank == 0)
+-         return wsRAM[A & 0xFFFF];
+-      if(bank >= 2)
+-         return vckit_rom_page[bank][A & 0xFFFF];
++      /* VCkit (v30-speed.patch): one table lookup (bank 1 = NULL) */
++      const uint8 *page = vckit_rom_page[(A >> 16) & 0xF];
++      if(__builtin_expect(page != NULL, 1))
++         return page[A & 0xFFFF];
+       return WSwan_readmem20(A);
+    }
+    return cpu_readmem20_p(A);
+ }
+ 
++/* VCkit (v30-speed.patch): a write to internal RAM, done here instead of
++ * through WSwan_writemem20 -> WriteMemCore -> three more functions. The same
++ * steps in the same order: the sound catches up first if the write lands in
++ * its wave table (WSwan_SoundCheckRAMWrite), then the byte, then the tile
++ * cache entry for that address is marked stale (WSWan_TCacheInvalidByAddr),
++ * then the colour palette RAM (0xFE00 and up) is updated. */
++extern uint8 SampleRAMPos;
++extern int wsVMode;
++extern uint8 wsTCacheUpdate[512], wsTCacheUpdate2[512];
++void WSwan_SoundUpdate(void);
++void WSwan_GfxWSCPaletteRAMWrite(uint32 ws_offset, uint8 data);
++
++static INLINE void vckit_ram_write(uint32 offset, uint8 V)
++{
++   if((offset >> 6) == SampleRAMPos)
++      WSwan_SoundUpdate();
++   wsRAM[offset] = V;
++   if(offset >= 0x2000 && offset < 0xC000)
++   {
++      if(wsVMode && offset >= 0x4000 && offset < 0x8000)
++         wsTCacheUpdate[(offset - 0x4000) >> 5] = false;
++      else if(offset < 0x4000)
++         wsTCacheUpdate[(offset - 0x2000) >> 4] = false;
++      else if(wsVMode && offset >= 0x8000)
++         wsTCacheUpdate2[(offset - 0x8000) >> 5] = false;
++      else if(offset >= 0x4000 && offset < 0x6000)
++         wsTCacheUpdate2[(offset - 0x4000) >> 4] = false;
++   }
++   else if(offset >= 0xfe00)
++      WSwan_GfxWSCPaletteRAMWrite(offset, V);
++}
++
+ static INLINE void cpu_writemem20(uint32 A, uint8 V)
+ {
+-   if(vckit_fast_mem)
+-      WSwan_writemem20(A, V);
++   if(__builtin_expect(vckit_fast_mem, 1))
++   {
++      if(!(A & 0xF0000))
++         vckit_ram_write(A & 0xFFFF, V);
++      else
++         WSwan_writemem20(A, V);
++   }
+    else
+       cpu_writemem20_p(A, V);
+ }
+@@ -411,6 +447,14 @@ uint32 v30mz_timestamp;
+ int32 v30mz_ICount;
+ 
+ static v30mz_regs_t I;
++
++/* VCkit (v30-speed.patch): the interrupt check runs before every
++ * instruction; done inline (two variables) instead of a call into
++ * interrupt.c. Same test: an enabled, raised interrupt is taken. */
++extern bool IOn_Cache;
++extern uint32 IVector_Cache;
++void v30mz_int(uint32 vector, bool IgnoreIF);
++#define WSwan_InterruptCheck() do { if(__builtin_expect(IOn_Cache, 0)) v30mz_int(IVector_Cache, false); } while(0)
+ static bool InHLT;
+ 
+ static uint32 prefix_base;	/* base address of the latest prefix segment */
+@@ -821,7 +865,14 @@ static INLINE void i_real_scasw(void)
+    CLK(4); 
+ }
+ 
+-static void DoOP(uint8 opcode)
++/* VCkit (v30-speed.patch): DoOP is inlined into the main loop (a call per
++ * instruction cost ~15 ARM instructions of saving and restoring registers).
++ * Prefix bytes (segment, LOCK, REP) run the next instruction through
++ * DoOP_prefixed, a normal function holding its own copy, so the inlining
++ * isn't recursive. */
++static void DoOP_prefixed(uint8 opcode);
++
++static INLINE __attribute__((always_inline)) void DoOP(uint8 opcode)
+ {
+ #define OP(num, func_name) case num: 
+ #define OP_EPILOGUE break
+@@ -873,7 +924,7 @@ static void DoOP(uint8 opcode)
+          OP( 0x23, i_and_r16w ) { DEF_r16w;	ANDW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
+          OP( 0x24, i_and_ald8 ) { DEF_ald8;	ANDB;	I.regs.b[AL]=dst;			CLK(1);				} OP_EPILOGUE;
+          OP( 0x25, i_and_axd16) { DEF_axd16;	ANDW;	I.regs.w[AW]=dst;			CLK(1);	} OP_EPILOGUE;
+-         OP( 0x26, i_ds1      ) { seg_prefix=true;	prefix_base=I.sregs[DS1]<<4;	CLK(1);		DoOP(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
++         OP( 0x26, i_ds1      ) { seg_prefix=true;	prefix_base=I.sregs[DS1]<<4;	CLK(1);		DoOP_prefixed(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
+          OP( 0x27, i_daa      ) { ADJ4(6,0x60);									CLK(10);	} OP_EPILOGUE;
+ 
+          OP( 0x28, i_sub_br8  ) { DEF_br8;	SUBB;	PutbackRMByte(ModRM,dst);	CLKM(3,1); 		} OP_EPILOGUE;
+@@ -882,7 +933,7 @@ static void DoOP(uint8 opcode)
+          OP( 0x2b, i_sub_r16w ) { DEF_r16w;	SUBW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
+          OP( 0x2c, i_sub_ald8 ) { DEF_ald8;	SUBB;	I.regs.b[AL]=dst;			CLK(1); 	} OP_EPILOGUE;
+          OP( 0x2d, i_sub_axd16) { DEF_axd16;	SUBW;	I.regs.w[AW]=dst;			CLK(1);		} OP_EPILOGUE;
+-         OP( 0x2e, i_ps       ) { seg_prefix=true;	prefix_base=I.sregs[PS]<<4;	CLK(1);		DoOP(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
++         OP( 0x2e, i_ps       ) { seg_prefix=true;	prefix_base=I.sregs[PS]<<4;	CLK(1);		DoOP_prefixed(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
+          OP( 0x2f, i_das      ) { ADJ4(-6,-0x60);						CLK(10);	} OP_EPILOGUE;
+ 
+          OP( 0x30, i_xor_br8  ) { DEF_br8;	XORB;	PutbackRMByte(ModRM,dst);	CLKM(3,1);		} OP_EPILOGUE;
+@@ -891,7 +942,7 @@ static void DoOP(uint8 opcode)
+          OP( 0x33, i_xor_r16w ) { DEF_r16w;	XORW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
+          OP( 0x34, i_xor_ald8 ) { DEF_ald8;	XORB;	I.regs.b[AL]=dst;			CLK(1); 	} OP_EPILOGUE;
+          OP( 0x35, i_xor_axd16) { DEF_axd16;	XORW;	I.regs.w[AW]=dst;			CLK(1);		} OP_EPILOGUE;
+-         OP( 0x36, i_ss       ) { seg_prefix=true;	prefix_base=I.sregs[SS]<<4;	CLK(1);		DoOP(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
++         OP( 0x36, i_ss       ) { seg_prefix=true;	prefix_base=I.sregs[SS]<<4;	CLK(1);		DoOP_prefixed(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
+          OP( 0x37, i_aaa      ) { ADJB(6,1);						CLK(9);			} OP_EPILOGUE;
+ 
+          OP( 0x38, i_cmp_br8  ) { DEF_br8;	SUBB;					CLKM(2,1); 		} OP_EPILOGUE;
+@@ -900,7 +951,7 @@ static void DoOP(uint8 opcode)
+          OP( 0x3b, i_cmp_r16w ) { DEF_r16w;	SUBW;					CLKM(2,1); 		} OP_EPILOGUE;
+          OP( 0x3c, i_cmp_ald8 ) { DEF_ald8;	SUBB;					CLK(1); 		} OP_EPILOGUE;
+          OP( 0x3d, i_cmp_axd16) { DEF_axd16;	SUBW;					CLK(1);			} OP_EPILOGUE;
+-         OP( 0x3e, i_ds0      ) { seg_prefix=true;	prefix_base=I.sregs[DS0]<<4;	CLK(1);		DoOP(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
++         OP( 0x3e, i_ds0      ) { seg_prefix=true;	prefix_base=I.sregs[DS0]<<4;	CLK(1);		DoOP_prefixed(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
+          OP( 0x3f, i_aas      ) { ADJB(-6,-1);						CLK(9);	} OP_EPILOGUE;
+ 
+          OP( 0x40, i_inc_ax  ) { IncWordReg(AW);		CLK(1);	} OP_EPILOGUE;
+@@ -1323,7 +1374,7 @@ static void DoOP(uint8 opcode)
+          OP( 0xef, i_outdxax  ) { uint32 port = I.regs.w[DW];	write_port(port, I.regs.b[AL]);	write_port(port+1, I.regs.b[AH]); CLK(6); } OP_EPILOGUE;
+ 
+          /* NEC calls it "BUSLOCK" */
+-         OP( 0xf0, i_lock     ) { CLK(1); DoOP(FETCHOP); } OP_EPILOGUE;
++         OP( 0xf0, i_lock     ) { CLK(1); DoOP_prefixed(FETCHOP); } OP_EPILOGUE;
+ 
+          /* We put CHK_ICOUNT *after* the first iteration has completed, to match real behavior. */
+ #define CHK_ICOUNT(cond) if(v30mz_ICount < 0 && (cond)) { I.pc -= seg_prefix ? 3 : 2; break; }
+@@ -1354,7 +1405,7 @@ static void DoOP(uint8 opcode)
+                case 0xad:  CLK(5); if (I.regs.w[CW]) do { i_real_lodsw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
+                case 0xae:	CLK(5); if (I.regs.w[CW]) do { i_real_scasb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW] && ZF == 0); } while (I.regs.w[CW]>0 && ZF==0); break;
+                case 0xaf:	CLK(5); if (I.regs.w[CW]) do { i_real_scasw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW] && ZF == 0); } while (I.regs.w[CW]>0 && ZF==0); break;
+-               default: DoOP(next); break;
++               default: DoOP_prefixed(next); break;
+             }
+             seg_prefix=false;
+          } OP_EPILOGUE;
+@@ -1384,7 +1435,7 @@ static void DoOP(uint8 opcode)
+                case 0xad:  CLK(5); if (I.regs.w[CW]) do { i_real_lodsw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
+                case 0xae:	CLK(5); if (I.regs.w[CW]) do { i_real_scasb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW] && ZF == 1); } while (I.regs.w[CW]>0 && ZF==1); break;
+                case 0xaf:	CLK(5); if (I.regs.w[CW]) do { i_real_scasw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW] && ZF == 1); } while (I.regs.w[CW]>0 && ZF==1); break;
+-               default: DoOP(next); break;
++               default: DoOP_prefixed(next); break;
+             }
+             seg_prefix=false;
+          } OP_EPILOGUE;
+@@ -1450,6 +1501,11 @@ static void DoOP(uint8 opcode)
+ 
+ } /* End func */
+ 
++static void __attribute__((noinline)) DoOP_prefixed(uint8 opcode)
++{
++   DoOP(opcode);
++}
++
+ 
+ /*****************************************************************************/
+ 
+diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
+index 45f6ced..a88d73d 100644
+--- a/mednafen/wswan/wswan-memory.c
++++ b/mednafen/wswan/wswan-memory.c
+@@ -71,6 +71,11 @@ static void vckit_update_pages(void)
+    vckit_fast_mem = !IsWW && wsCartROM;
+    if(!wsCartROM)
+       return;
++   /* VCkit (v30-speed.patch): one table for every bank, so a read is one
++    * lookup: bank 0 = internal RAM, bank 1 = cartridge SRAM (NULL: the
++    * normal function), banks 2-15 = ROM */
++   vckit_rom_page[0] = wsRAM;
++   vckit_rom_page[1] = NULL;
+    for(bank = 2; bank < 16; bank++)
+    {
+       uint32 bank_num;

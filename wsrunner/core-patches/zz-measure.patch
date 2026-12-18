@@ -84,7 +84,7 @@ index 1c66d5b..eca8c1f 100644
  
  
 diff --git a/mednafen/wswan/sound.c b/mednafen/wswan/sound.c
-index 8b677e9..6fa3cc7 100644
+index 9ea0311..5ef0154 100644
 --- a/mednafen/wswan/sound.c
 +++ b/mednafen/wswan/sound.c
 @@ -96,6 +96,7 @@ static void ResetDACLevels(void)
@@ -153,10 +153,22 @@ index 5623729..049ce1d 100644
           {
              case 7:
 diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
-index 6559ca1..ea74177 100644
+index 2e8c8c4..a7ef5cb 100644
 --- a/mednafen/wswan/v30mz.c
 +++ b/mednafen/wswan/v30mz.c
-@@ -1510,9 +1510,33 @@ void v30mz_set_reg(int regnum, unsigned val)
+@@ -384,8 +384,11 @@ extern uint8 wsTCacheUpdate[512], wsTCacheUpdate2[512];
+ void WSwan_SoundUpdate(void);
+ void WSwan_GfxWSCPaletteRAMWrite(uint32 ws_offset, uint8 data);
+ 
++extern unsigned vckit_cnt_mem_writes; /* measure.patch */
++
+ static INLINE void vckit_ram_write(uint32 offset, uint8 V)
+ {
++   vckit_cnt_mem_writes++;
+    if((offset >> 6) == SampleRAMPos)
+       WSwan_SoundUpdate();
+    wsRAM[offset] = V;
+@@ -1566,9 +1569,33 @@ void v30mz_set_reg(int regnum, unsigned val)
     }
  }
  
@@ -190,7 +202,7 @@ index 6559ca1..ea74177 100644
  
     if(InHLT)
     {
-@@ -1522,7 +1546,10 @@ void v30mz_execute(int cycles)
+@@ -1578,7 +1605,10 @@ void v30mz_execute(int cycles)
           int32 tmp = v30mz_ICount;
  
           if(tmp > 0)
@@ -201,7 +213,7 @@ index 6559ca1..ea74177 100644
  
           return;
        }
-@@ -1533,6 +1560,7 @@ void v30mz_execute(int cycles)
+@@ -1589,6 +1619,7 @@ void v30mz_execute(int cycles)
  
        WSwan_InterruptCheck();
  
@@ -210,10 +222,10 @@ index 6559ca1..ea74177 100644
     }
  
 diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
-index 45f6ced..415ca6f 100644
+index a88d73d..96603f1 100644
 --- a/mednafen/wswan/wswan-memory.c
 +++ b/mednafen/wswan/wswan-memory.c
-@@ -184,8 +184,11 @@ static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
+@@ -189,8 +189,11 @@ static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
     }
  }
  
@@ -225,7 +237,7 @@ index 45f6ced..415ca6f 100644
     WriteMemCore(A, V, false);
  }
  
-@@ -233,6 +236,7 @@ static INLINE uint8 ReadMemCore(uint32 A, bool ww)
+@@ -238,6 +241,7 @@ static INLINE uint8 ReadMemCore(uint32 A, bool ww)
  
  uint8 WSwan_readmem20(uint32 A)
  {
@@ -233,7 +245,7 @@ index 45f6ced..415ca6f 100644
     return ReadMemCore(A, false);
  }
  
-@@ -379,6 +383,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
+@@ -384,6 +388,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
  
  uint8 WSwan_readport(uint32 number)
  {
@@ -241,7 +253,7 @@ index 45f6ced..415ca6f 100644
     return ReadPortCore(number, false);
  }
  
-@@ -458,6 +463,7 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
+@@ -463,6 +468,7 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
  
  void WSwan_writeport(uint32 IOPort, uint8 V)
  {

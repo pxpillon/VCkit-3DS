@@ -43,8 +43,13 @@ from 2022, LVGL 8), its size in the CIA, and how fast it draws on an o3ds.
 `sdmc:/3ds/vckit/<TitleID>/`: `menu.cfg` (the shared settings), save states and their pictures.
 In-game saves stay where they are now, so tablet sync still finds them.
 
+## Decided (Roxy, 2026-12-18)
+
+- **A tap on the free screen opens the menu** (the screen the game isn't on), in SNES and GB alike.
+- **Screen swap moves to a button combo**: short, the same in every game by default, and changeable
+  per game in the menu. Proposed default: L + R pressed together. The game doesn't see the presses
+  while the combo is held. GB games never use L/R; SNES games rarely press both at once.
+
 ## Open questions
 
 - How to pause RetroArch cleanly from our menu (its own menu uses the runloop's menu state).
-- Which button opens the menu (Snes9x: touch the bottom screen; a real VC: Home; a tap on the
-  free screen fits both games now that either screen can hold the game).

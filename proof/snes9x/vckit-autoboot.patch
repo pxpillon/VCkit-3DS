@@ -1,35 +1,87 @@
 diff --git a/source/3dsmain.cpp b/source/3dsmain.cpp
-index ff4f8fb..4512021 100644
+index ff4f8fb..57bc6c1 100644
 --- a/source/3dsmain.cpp
 +++ b/source/3dsmain.cpp
-@@ -2893,6 +2893,49 @@ void emulatorLoop()
+@@ -1610,8 +1610,48 @@ static std::string cfgFileText[2]; // global config, game config
+ // A full config is a few KB.
+ static u8 cfgSerializeBuffer[32 * 1024];
+ 
++//----------------------------------------------------------------------
++// VCkit: a VC build has its ROM packed in romfs:/vckit/. Found once at startup.
++//----------------------------------------------------------------------
++#include <dirent.h>
++#include <strings.h>
++#include <sys/stat.h>
++static char vckitRomName[NAME_MAX + 1] = "";
++
++static void vckitDetect()
++{
++    if (R_FAILED(romfsInit())) return;
++    DIR* dir = opendir("romfs:/vckit");
++    if (dir) {
++        static const char* exts[] = { ".sfc", ".smc", ".fig", ".swc", ".bs", NULL };
++        struct dirent* ent;
++        while (!vckitRomName[0] && (ent = readdir(dir)) != NULL) {
++            const char* dot = strrchr(ent->d_name, '.');
++            if (!dot) continue;
++            for (int i = 0; exts[i]; i++)
++                if (strcasecmp(dot, exts[i]) == 0) {
++                    snprintf(vckitRomName, sizeof(vckitRomName), "%s", ent->d_name);
++                    break;
++                }
++        }
++        closedir(dir);
++    }
++    romfsExit();
++}
++
+ static void settingsGetGlobalConfigPath(char* path, size_t size)
+ {
++    if (vckitRomName[0]) {
++        // Each VC game keeps its own copy of the "global" settings (stretch, filter, overlay, ...).
++        char base[NAME_MAX + 1];
++        utils3dsGetBasename(vckitRomName, base, sizeof(base), false);
++        char dir[PATH_MAX];
++        snprintf(dir, sizeof(dir), "%s/vckit", settings3DS.RootDir);
++        mkdir(dir, 0777);
++        if (snprintf(path, size, "%s/%s.cfg", dir, base) >= (int)size)
++            path[0] = '\0';
++        return;
++    }
+     snprintf(path, size, "%s/%s", settings3DS.RootDir, "settings.cfg");
+ }
+ 
+@@ -1662,7 +1702,17 @@ static bool settingsLoadGlobalConfig()
+ {
+     char path[PATH_MAX];
+     settingsGetGlobalConfigPath(path, sizeof(path));
+-    return settingsLoadConfig(path, settingsReadWriteGlobalList, cfgFileText[0]);
++    if (settingsLoadConfig(path, settingsReadWriteGlobalList, cfgFileText[0]))
++        return true;
++    if (!vckitRomName[0])
++        return false;
++
++    // First launch of a VC game: start from the normal Snes9x settings,
++    // then save them as this game's own copy (empty cache forces the write).
++    snprintf(path, sizeof(path), "%s/%s", settings3DS.RootDir, "settings.cfg");
++    bool ok = settingsLoadConfig(path, settingsReadWriteGlobalList, cfgFileText[0]);
++    cfgFileText[0].clear();
++    return ok;
+ }
+ 
+ // Skip writes when serialization matches the cached file text.
+@@ -2893,6 +2943,33 @@ void emulatorLoop()
  //---------------------------------------------------------
  // Main entrypoint.
  //---------------------------------------------------------
 +//----------------------------------------------------------------------
-+// VCkit: if a ROM is packed in romfs:/vckit/, boot it directly (VC-style).
++// VCkit: boot the packed ROM directly (VC-style).
 +// The SD card's "last opened" folder is left untouched so a normal
 +// Snes9x install keeps its own file browser position.
 +//----------------------------------------------------------------------
-+#include <dirent.h>
 +static bool vckitAutoBoot()
 +{
-+    if (!session3DS.isRomFsLoaded) return false;
-+
-+    DIR* dir = opendir("romfs:/vckit");
-+    if (!dir) return false;
-+
-+    static const char* exts[] = { ".sfc", ".smc", ".fig", ".swc", ".bs", NULL };
-+    char found[NAME_MAX + 1] = "";
-+    struct dirent* ent;
-+    while (!found[0] && (ent = readdir(dir)) != NULL) {
-+        const char* dot = strrchr(ent->d_name, '.');
-+        if (!dot) continue;
-+        for (int i = 0; exts[i]; i++)
-+            if (strcasecmp(dot, exts[i]) == 0) { snprintf(found, sizeof(found), "%s", ent->d_name); break; }
-+    }
-+    closedir(dir);
-+    if (!found[0]) return false;
++    if (!vckitRomName[0] || !session3DS.isRomFsLoaded) return false;
 +
 +    char prevDir[sizeof(settings3DS.lastSelectedDir)];
 +    char prevFile[sizeof(settings3DS.lastSelectedFilename)];
@@ -37,7 +89,7 @@ index ff4f8fb..4512021 100644
 +    snprintf(prevFile, sizeof(prevFile), "%s", settings3DS.lastSelectedFilename);
 +
 +    file3dsSetCurrentDir("romfs:/vckit/");
-+    snprintf(romFileName, sizeof(romFileName), "%s", found);
++    snprintf(romFileName, sizeof(romFileName), "%s", vckitRomName);
 +    bool ok = emulatorLoadRom();
 +
 +    snprintf(settings3DS.lastSelectedDir, sizeof(settings3DS.lastSelectedDir), "%s", prevDir);
@@ -52,7 +104,15 @@ index ff4f8fb..4512021 100644
  int main(int argc, char **argv)
  {
      updaterSetExecutablePath(argc > 0 ? argv[0] : NULL);
-@@ -2916,8 +2959,11 @@ int main(int argc, char **argv)
+@@ -2903,6 +2980,7 @@ int main(int argc, char **argv)
+     menu3dsSetHotkeysData(hotkeysData);
+     settings3dsResetGlobalDefaults();
+     settings3dsResetGameDefaults();
++    vckitDetect();
+     // load global config, overwrites defaults if file exists
+     cfgFileAvailable[0] = settingsLoadGlobalConfig();
+     settings3dsUpdate(false);
+@@ -2916,8 +2994,11 @@ int main(int argc, char **argv)
      img3dsOpenThumbnailCache();
      gfxSetDoubleBuffering(settings3DS.SecondScreen, true);
  

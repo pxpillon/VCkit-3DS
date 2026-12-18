@@ -38,7 +38,7 @@ class CiaBuilder {
   static const _native = MethodChannel('vckit/native');
 
   /// Bump when the bundled templates change so the copy on the device is refreshed.
-  static const templateVersion = '2';
+  static const templateVersion = '3';
 
   String? _toolDir;
 

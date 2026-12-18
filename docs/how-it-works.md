@@ -612,6 +612,14 @@ inside stays MIT.
   `arm-none-eabi-addr2line -f -C -e vckit-gb-runner-test.elf <address>` names the function. (Checked: the
   compiler splits `LCD::update` into a short check plus `.part.0`, reached by a plain branch, so the return
   address is still the real caller.)
+  Result (0.2.2 Kirby log, ~51 FPS): of ~2700 `LCD::update` calls a frame, ~2400 come from
+  `Memory::nontrivial_write` -> `LCD::vramChange`: every write to video memory first brings the picture chip up
+  to that moment, ~130 from `Memory::event`, ~60 from register reads (`nontrivial_ff_read`). These calls are
+  not wasted. `PPU::update` only does work once the picture chip reaches its next step (`p_.cycles >= 0`); in
+  vblank it just adds up cycles and returns. When it does work, it draws the pixels the frame needs anyway.
+  Skipping drawing doesn't help either: with no frame buffer Gambatte draws into a scratch line
+  (`nullfbline`), so frameskip saves nothing. Conclusion: in Kirby on the o3ds the time is real emulation
+  (CPU+memory ~11 ms, drawing ~4 ms), not overhead we can cut safely.
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

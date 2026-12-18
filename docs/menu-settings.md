@@ -52,6 +52,11 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
     from SGB needs a different console, so that one step restarts the game by itself (a Game Boy Color and a
     Game Boy are different hardware; a save state can't carry over).
     Built in the test runner 0.2.8 (A while paused); the menu will take it over.
+  - **Later idea (Roxy, 2026-12-19): switch palettes seamlessly, and pick your own colours mid-game while
+    paused.** Fits the 0.2.8 design: the picture is drawn as 12 slots (background, sprites 0, sprites 1 x 4
+    shades) and coloured at the end of each frame, so changing a slot's colour shows on the next frame. A picker
+    would edit those 12 colours and save them as a palette file (Gambatte's .pal format) in the palette folder.
+    Not built.
   - **Palette folder, later:** Gambatte already looks for custom palettes in `<system>/palettes/`, i.e.
     `sdmc:/retroarch/cores/system/palettes/` for the runner: first `<ROM file name>.pal`, then
     `<header title>.pal`, then `default.pal` (`libretro.cpp`, the "custom" colorization). The files are text,

@@ -29,6 +29,9 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
 
 - Game Boy / Color: **Gambatte in `runner/`**: done enough to ship (see below).
 - SNES: currently Snes9x 3DS (matbo87 fork) as its own app, not in our runner (see "SNES" below).
+- **WonderSwan is next** (Roxy, 2026-12-19). Research in research.md: NitroSwan (fast ARM assembly, made for
+  DS) vs Beetle Cygne (GPL, ~30-50 fps on o3ds). NitroSwan's core parts have no licence ("All rights
+  reserved"): ask its author first. Palettes for mono WonderSwan games, like GB.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

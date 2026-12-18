@@ -116,6 +116,25 @@ What already exists, and how each VCkit piece is normally done.
 - **Confirmed vs guessed:** the SGB logic was tested on PC with made-up packets (palettes, attribute
   blocks, mask, multiplayer ID, tile/border transfers, header check). Not yet tested with a real game.
 
+## WonderSwan (next console, research 2026-12-19, nothing built)
+
+Roxy wants WonderSwan next: it ran badly on her o3ds (most likely RetroArch's Beetle Cygne).
+
+- **Beetle Cygne** (Mednafen WonderSwan, libretro, GPL, C++): GameTechWiki lists it at ~30-50 fps on an o3ds,
+  ~58 on a New 3DS. In our own runner it would lose RetroArch's overhead and get PGO like Gambatte did
+  (+10% there), but 30-50 -> 60 is a bigger gap than that.
+- **NitroSwan** (FluBBa / Fredrik Ahlström, github.com/FluBBaOfWard/NitroSwan, V0.7.8, updated 2026-12):
+  WonderSwan / Color / Crystal emulator for the DS. Its CPU (ARMV30MZ) and video/sound (Sphinx) are hand-written
+  ARM assembly, made for a 67 MHz DS; the o3ds's ARM11 runs ARM code like that and is ~4x faster. Its graphics
+  are drawn by the DS's 2D tile hardware, which the 3DS doesn't have, so a 3DS port needs a new picture
+  renderer (the CPU core can stay). It has a B&W palette option for mono games.
+  - **Licence: not clear.** Only the shared GUI library (`source/Shared`) has an MIT licence. The CPU, video and
+    cartridge parts have no licence file, and their headers say "All rights reserved". Using them in VCkit
+    needs the author's permission (or a licence added). Ask FluBBa before building anything on it.
+  - It can already be tried on a 3DS through DS mode (TWiLight Menu++): that shows how fast its core is
+    without any porting.
+- **Other options seen:** SwanGBA (FluBBa's GBA version), DualSwan / WonDerS (old DS emulator).
+
 ## Sources
 
 - NSUI: https://www.gamebrew.org/wiki/New_Super_Ultimate_Injector_3DS
@@ -129,3 +148,4 @@ What already exists, and how each VCkit piece is normally done.
 - Icon cache: https://3dbrew.org/wiki/Special:MobileDiff/8040 , https://gamebrew.org/wiki/Cthulhu_3DS , https://gbatemp.net/threads/tutorial-clear-3ds-icon-cache-useful-for-universal-inject-generator-users.427993/
 - App signing: https://developer.android.com/studio/publish/app-signing , https://bitrise.io/guides/android-keystore , https://dev.to/supersuman/build-and-sign-android-apps-using-github-actions-54j
 - SGB: https://github.com/pokemon-speedrunning/gambatte-core (libgambatte/src/mem/sgb.cpp, initstate.cpp) , https://gbdev.io/pandocs/SGB_Functions.html , https://gbdev.io/pandocs/Power_Up_Sequence.html , https://github.com/mgba-emu/mgba (src/gb/renderers/software.c, src/gb/core.c) , https://github.com/LIJI32/SameBoy (Core/sgb.c)
+- WonderSwan: https://github.com/FluBBaOfWard/NitroSwan , https://gamebrew.org/wiki/NitroSwan_DS , https://emulation.gametechwiki.com/index.php/WonderSwan , https://docs.libretro.com/library/beetle_cygne/

@@ -415,7 +415,7 @@ settings list: `docs/menu-settings.md`. Not in any CIA yet.
   Builds cleanly; about 700 KB of code before unused parts are dropped at link time, plus 350 KB of
   memory (LVGL's pool and the picture).
 
-## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.9)
+## 8. The VCkit runner (`runner/`): Game Boy without RetroArch (test 0.1.10)
 
 **Why:** RetroArch's overhead and generic timing left the GB builds at ~59 FPS with mild stutter on
 the o3ds, and it can't do Super Game Boy. The runner is our own small libretro host: it links the
@@ -522,6 +522,16 @@ inside stays MIT.
   wave through `CC_renderaudio`) showed 104 wraps; with `runner/core-patches/cc-resampler-clamp.patch`
   the output saturates instead and the jumps stay within the waveform (+-20000 and below were never
   affected, which is why quiet parts sounded fine).
+- **Finding the remaining pops (0.1.10):** still heard after 0.1.9. Two places they can come from: the
+  emulator's sound itself, or the way out (DSP, buffers). The runner now keeps the last 20 seconds of
+  exactly what the emulator produced (a ring buffer, ~5 MB) and saves it on quit as
+  `sdmc:/3ds/vckit/sound-last20s.wav`: pops in the file mean the emulator, a clean file means the
+  playback side. The log also counts sudden jumps between neighbouring samples (over 12000, how a click
+  looks), clipped samples, and the sound queue's low point, per second. And while paused, **Y** switches
+  Gambatte's resampler between `cc` (~65.5 kHz out, its 3DS default) and `sinc` (blipper, ~32.8 kHz): the
+  3DS DSP mixes at 32728 Hz, so `cc` makes it shrink by just over 2:1, while Snes9x and RetroArch hand it
+  ~32 kHz. The core supports switching at run time and reports the new rate
+  (`RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`), which the runner now follows.
 - **Tilt cartridges (MBC7) (0.1.8):** Kirby Tilt 'n' Tumble's cartridge has an accelerometer and a
   256-byte serial EEPROM for saves (the MBC7 chip). Gambatte refused these ("MBC7 ROM not supported").
   `runner/core-patches/mbc7.patch` adds it, applied by `build.sh` to the pinned Gambatte source:

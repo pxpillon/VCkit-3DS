@@ -20,7 +20,7 @@
 #include <time.h>
 #include "libretro.h"
 
-#define RUNNER_VERSION "0.1.9"
+#define RUNNER_VERSION "0.1.10"
 #ifndef CORE_OPT
 #define CORE_OPT "O2"
 #endif
@@ -78,6 +78,21 @@ static bool  audio_ok;
 static float audio_base_rate, core_fps = 59.7275f;
 static float volume = 1.0f;
 static int audio_dry_count, audio_queue_now; /* for the measurements */
+
+/* ---------- Sound recorder (test builds, 0.1.10) ---------- */
+/* Pops were still heard after 0.1.9. To tell whether they are in the
+ * emulator's sound or added on the way out (the DSP, buffer changes), the
+ * last 20 seconds of exactly what the emulator produced are kept in memory
+ * and saved as sdmc:/3ds/vckit/sound-last20s.wav on quit. Also counted per
+ * second: sudden jumps between neighbouring samples (a click looks like
+ * that), and the queue's lowest point. */
+#define REC_SECONDS 20
+static s16   *rec_buf;          /* stereo frames, a ring */
+static size_t rec_frames, rec_pos;
+static bool   rec_wrapped;
+static int    audio_jumps, audio_queue_min = 99, audio_clipped;
+static s16    last_l, last_r;
+static u32    rec_rate = 65536;  /* the emulator's sound rate, for the WAV header */
 static u64 upload_ticks; /* time spent handing the picture to the GPU, this frame */
 
 /* ---------- Input and state ---------- */
@@ -95,6 +110,7 @@ static bool show_fps = true;   /* test builds: always on */
 static const char *opt_colorization = "GBC";
 static const char *opt_mix_frames   = "disabled";
 static const char *opt_colorfix     = "GBC only";
+static const char *opt_resampler    = "cc";
 static bool options_changed;
 
 static const char *core_option(const char *key)
@@ -102,8 +118,9 @@ static const char *core_option(const char *key)
    if (!strcmp(key, "gambatte_gb_colorization"))     return opt_colorization;
    if (!strcmp(key, "gambatte_mix_frames"))          return opt_mix_frames;
    if (!strcmp(key, "gambatte_gbc_color_correction")) return opt_colorfix;
-   /* "cc" is the core's own 3DS default; set here so it never changes under us */
-   if (!strcmp(key, "gambatte_audio_resampler"))     return "cc";
+   /* "cc" is the core's own 3DS default (~65.5 kHz out); "sinc" (blipper,
+    * ~32.8 kHz out) can be picked while paused with Y, to compare (0.1.10) */
+   if (!strcmp(key, "gambatte_audio_resampler"))     return opt_resampler;
    if (!strcmp(key, "gambatte_gb_hwmode"))           return "Auto";
    if (!strcmp(key, "gambatte_gb_bootloader"))       return "disabled";
    return NULL;
@@ -467,7 +484,19 @@ static bool environment(unsigned cmd, void *data)
          ((struct retro_log_callback*)data)->log = core_log;
          return true;
       case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
-         core_fps = (float)((const struct retro_system_av_info*)data)->timing.fps;
+         {
+            const struct retro_system_av_info *av = (const struct retro_system_av_info*)data;
+            core_fps = (float)av->timing.fps;
+            /* The sound rate changes when the resampler is switched */
+            if (av->timing.sample_rate > 0)
+            {
+               rec_rate        = (u32)(av->timing.sample_rate + 0.5);
+               audio_base_rate = (float)av->timing.sample_rate * (SCREEN_HZ / core_fps);
+               if (audio_ok)
+                  ndspChnSetRate(0, audio_base_rate);
+               dlog("sound rate from the emulator: %u Hz (played at %.1f Hz)", rec_rate, audio_base_rate);
+            }
+         }
          return true;
       /* The core falls back to the old way of listing its options */
       case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
@@ -553,6 +582,8 @@ static void audio_init(void)
       return;
    }
    audio_ok = true;
+   rec_frames = (size_t)(audio_base_rate * REC_SECONDS);
+   rec_buf = (s16*)malloc(rec_frames * 4);
    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
    ndspChnReset(0);
    ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
@@ -605,6 +636,31 @@ static void audio_push(void)
    }
    if (free_buf)
    {
+      {
+         /* Recorder and click counter: the emulator's own output */
+         size_t k;
+         for (k = 0; k < staged; k++)
+         {
+            s16 l = staging[k * 2], r = staging[k * 2 + 1];
+            if (abs(l - last_l) > 12000 || abs(r - last_r) > 12000)
+               audio_jumps++;
+            if (l == 32767 || l == -32768 || r == 32767 || r == -32768)
+               audio_clipped++;
+            last_l = l;
+            last_r = r;
+         }
+         if (rec_buf)
+            for (k = 0; k < staged; k++)
+            {
+               rec_buf[rec_pos * 2]     = staging[k * 2];
+               rec_buf[rec_pos * 2 + 1] = staging[k * 2 + 1];
+               if (++rec_pos == rec_frames)
+               {
+                  rec_pos = 0;
+                  rec_wrapped = true;
+               }
+            }
+      }
       if (volume != 1.0f)
       {
          size_t k;
@@ -628,6 +684,8 @@ static void audio_push(void)
       ndspChnSetRate(0, audio_base_rate * adj);
    }
    audio_queue_now = queued;
+   if (queued < audio_queue_min)
+      audio_queue_min = queued;
    staged = 0;
 }
 
@@ -802,6 +860,11 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
             diag.draw_sum / diag.frames, diag.draw_max,
             wait_sum / diag.frames, wait_max, late_count, diag.missed,
             audio_dry_count, audio_queue_now);
+      if (audio_jumps || audio_clipped || audio_queue_min < 2)
+         dlog("sound: %d sudden jumps, %d clipped samples, queue low point %d",
+               audio_jumps, audio_clipped, audio_queue_min);
+      audio_jumps = audio_clipped = 0;
+      audio_queue_min = 99;
       wait_sum = wait_max = 0;
       late_count = 0;
       if (tilt_game)
@@ -817,7 +880,7 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
 /* Fixed words are laid out once at the start, not every frame */
 static C2D_TextBuf static_buf;
 static C2D_Text txt_top_hint, txt_top_hint2, txt_bot_hint, txt_bot_hint2;
-static C2D_Text txt_paused, txt_paused2, txt_paused3, txt_paused4;
+static C2D_Text txt_paused, txt_paused2, txt_paused3, txt_paused4, txt_res_cc, txt_res_sinc;
 
 static void text_once(C2D_Text *t, const char *s)
 {
@@ -1049,6 +1112,8 @@ static void draw_frame(bool paused)
       draw_centered(&txt_paused2, BOT_W / 2.0f, 120, 0.5f, dim);
       draw_centered(&txt_paused3, BOT_W / 2.0f, 145, 0.5f, dim);
       draw_centered(&txt_paused4, BOT_W / 2.0f, 200, 0.45f, dim);
+      draw_centered(strcmp(opt_resampler, "cc") ? &txt_res_sinc : &txt_res_cc,
+            BOT_W / 2.0f, 175, 0.45f, white);
    }
    else
    {
@@ -1203,6 +1268,8 @@ int main(void)
    text_once(&txt_paused2,   "Tap to carry on");
    text_once(&txt_paused3,   "START + SELECT: save and quit");
    text_once(&txt_paused4,   "Debug log: sdmc:/3ds/vckit/debug.txt");
+   text_once(&txt_res_cc,    "Y: sound resampler, now cc (65 kHz)");
+   text_once(&txt_res_sinc,  "Y: sound resampler, now sinc (32 kHz)");
    {
       int i;
       char line[80];
@@ -1356,6 +1423,12 @@ int main(void)
          filter_step(hidKeysDown() & KEY_R ? 1 : -1);
          dlog("filter: %s", filter_names[filter_mode]);
       }
+      if (paused && (hidKeysDown() & KEY_Y))
+      {
+         opt_resampler   = strcmp(opt_resampler, "cc") ? "cc" : "sinc";
+         options_changed = true; /* the core asks on its next frame */
+         dlog("sound resampler: %s", opt_resampler);
+      }
       if (paused && (held & KEY_START) && (held & KEY_SELECT))
       {
          quit_requested = true;
@@ -1418,6 +1491,35 @@ int main(void)
    if (tilt_game)
       HIDUSER_DisableAccelerometer();
    io_stop(); /* finishes anything still being written */
+   if (rec_buf && (rec_pos || rec_wrapped))
+   {
+      /* WAV at the emulator's own rate (Gambatte "cc": ~65536 Hz), 16-bit stereo */
+      FILE *w = fopen(LOG_DIR "/sound-last20s.wav", "wb");
+      if (w)
+      {
+         u32 n = (u32)(rec_wrapped ? rec_frames : rec_pos), rate = rec_rate, bytes = n * 4;
+         u8 h[44];
+         memcpy(h, "RIFF", 4);
+         *(u32*)(h + 4) = 36 + bytes;
+         memcpy(h + 8, "WAVEfmt ", 8);
+         *(u32*)(h + 16) = 16;
+         *(u16*)(h + 20) = 1;
+         *(u16*)(h + 22) = 2;
+         *(u32*)(h + 24) = rate;
+         *(u32*)(h + 28) = rate * 4;
+         *(u16*)(h + 32) = 4;
+         *(u16*)(h + 34) = 16;
+         memcpy(h + 36, "data", 4);
+         *(u32*)(h + 40) = bytes;
+         fwrite(h, 1, 44, w);
+         if (rec_wrapped)
+            fwrite(rec_buf + rec_pos * 2, 4, rec_frames - rec_pos, w);
+         fwrite(rec_buf, 4, rec_pos, w);
+         fclose(w);
+         dlog("sound recording saved: %s (%u frames)", LOG_DIR "/sound-last20s.wav", (unsigned)n);
+      }
+   }
+   free(rec_buf);
    log_flush();
    saves_write(true);
    retro_unload_game();

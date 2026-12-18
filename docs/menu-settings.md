@@ -41,6 +41,16 @@ core options (`libgambatte/libretro/libretro_core_options.h`). Nothing is built 
   palette, one fixed palette only). Real Super Game Boy (runner 0.2.6, `sgb.patch`): SGB games without
   a GBC mode run as SGB, with per-screen colours; **SGB border** on/off is its own setting, on by default. Default GBC, Roxy 2026-12-18; Gambatte's own default is off), GBC colour correction (left at default), frame
   blending (`gambatte_mix_frames`), hardware mode (GB/GBC/GBA), boot logo, link cable.
+- **Game Boy colours, planned (Roxy, 2026-12-18; not built, the menu comes first):**
+  - The menu offers the colour palettes per game: Gambatte's built-in ones (`gambatte_gb_colorization`
+    "internal": the GB / GBC / SGB named palettes, e.g. "GBC - Blue", "SGB - 1A") and custom ones.
+  - **Super Game Boy mode** can be switched off per game in favour of a palette (core option `gambatte_sgb`
+    already takes `disabled`; it applies when the game starts, so switching it restarts the game).
+  - **Palette folder, later:** Gambatte already looks for custom palettes in `<system>/palettes/`, i.e.
+    `sdmc:/retroarch/cores/system/palettes/` for the runner: first `<ROM file name>.pal`, then
+    `<header title>.pal`, then `default.pal` (`libretro.cpp`, the "custom" colorization). The files are text,
+    one colour per line (`Background0=`... `Sprite1_`... `Window`..., Gambatte's .pal format). Idea: an easier
+    folder such as `sdmc:/3ds/vckit/palettes/` that the menu lists, so palettes can just be dropped in.
 - **Leave out of the menu:** RetroArch's 3DS bottom-screen touch menu (it crashed once), rewind
   (too slow on an o3ds), shaders (the 3DS has none), updater, file browser.
 

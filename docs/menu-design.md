@@ -45,10 +45,12 @@ In-game saves stay where they are now, so tablet sync still finds them.
 
 ## Decided (Roxy, 2026-12-18)
 
-- **A tap on the free screen opens the menu** (the screen the game isn't on), in SNES and GB alike.
-- **Screen swap moves to a button combo**: short, the same in every game by default, and changeable
-  per game in the menu. Proposed default: L + R pressed together. The game doesn't see the presses
-  while the combo is held. GB games never use L/R; SNES games rarely press both at once.
+- **Tap the bottom screen: opens the menu**, whichever screen the game is on (only the bottom
+  screen is a touchscreen, so "tap the free screen" can't work when the game is on the bottom).
+- **Hold the bottom screen about 1 second: swaps the game between screens.** No buttons, so it never
+  clashes with a game. Each game's settings can add a button combo for it as well.
+- Considered and dropped: L + R / L + Down (game buttons), the Circle Pad (Snes9x uses it as the
+  D-pad by default).
 
 ## Open questions
 

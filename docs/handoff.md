@@ -66,6 +66,18 @@ states...) they are the same settings in the same place.
   port need to hand the bottom screen over.
 - Then: GB/GBC builds in the Android app (like SNES).
 
+### Next: own Game Boy runner + Super Game Boy (decided 2026-12-18)
+
+- Drop RetroArch for GB: our own small libretro host (`runner/`, not started) that links the Gambatte
+  core directly: video (top/bottom + slide), ndsp audio locked to the 3DS refresh (59.83 vs GB 59.73),
+  input, saves in RetroArch's format (`<rom>.srm` + `<rom>.rtc`, same folder as now) so tablet sync works.
+- GB colorization default: the game's GBC palette (`gambatte_gb_colorization = GBC`).
+- Roxy wants **full SGB** (per-screen colours like Pokémon Red/Blue, borders). Gambatte has only static
+  SGB palettes; mGBA/SameBoy do full SGB but are too slow on o3ds. Plan: port **GameYob's** SGB code
+  (MIT, `platform/common/sgb.cpp`, ~410 lines, github.com/Drenn1/GameYob) onto Gambatte in the runner;
+  GameYob is likely what she used before ("SGB Mode: Off / Prefer GBC / Prefer SGB", "SGB Borders").
+  Needs a Gambatte change so the game detects an SGB (MLT_REQ / joypad), and raw shade indexes out.
+
 ### Networking (paused, she's sick of it)
 
 - Her home router blocks tablet<->3DS traffic on and off (3dsDL's Receive failed too), so Link/QR

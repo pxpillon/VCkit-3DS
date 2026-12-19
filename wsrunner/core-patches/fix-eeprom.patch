@@ -1,0 +1,41 @@
+diff --git a/mednafen/wswan/eeprom.c b/mednafen/wswan/eeprom.c
+index 681c4de..261cb44 100644
+--- a/mednafen/wswan/eeprom.c
++++ b/mednafen/wswan/eeprom.c
+@@ -26,6 +26,11 @@
+ #include "../state_inline.h"
+ 
+ uint8_t wsEEPROM[2048];
++/* VCkit (fix-eeprom.patch): a cartridge without EEPROM has eeprom_size 0, and
++ * "& (eeprom_size - 1)" then let ports C4/C5 read and write anywhere in memory
++ * (found by the PC test: random code writing port C5 changed the ROM). Now
++ * such accesses stay on byte 0 of the unused buffer. */
++#define EEPROM_MASK (eeprom_size ? eeprom_size - 1 : 0)
+ static uint8_t iEEPROM[0x400];
+ static const uint8_t iEEPROM_Init[0x400] = 
+ {
+@@ -141,9 +146,9 @@ uint8_t WSwan_EEPROMRead(uint32_t A)
+             return iEEPROM_Command|1;
+          return iEEPROM_Command | 3;
+       case 0xC4:
+-         return(wsEEPROM[(EEPROM_Address << 1) & (eeprom_size - 1)]);
++         return(wsEEPROM[(EEPROM_Address << 1) & EEPROM_MASK]);
+       case 0xC5:
+-         return(wsEEPROM[((EEPROM_Address << 1) | 1) & (eeprom_size - 1)]);
++         return(wsEEPROM[((EEPROM_Address << 1) | 1) & EEPROM_MASK]);
+       case 0xC6:
+          return(EEPROM_Address >> 0);
+       case 0xC7:
+@@ -180,10 +185,10 @@ void WSwan_EEPROMWrite(uint32_t A, uint8_t V)
+          iEEPROM_Command = V;
+          break;
+       case 0xC4:
+-         wsEEPROM[(EEPROM_Address << 1) & (eeprom_size - 1)] = V;
++         wsEEPROM[(EEPROM_Address << 1) & EEPROM_MASK] = V;
+          break;
+       case 0xC5:
+-         wsEEPROM[((EEPROM_Address << 1) | 1) & (eeprom_size - 1)] = V;
++         wsEEPROM[((EEPROM_Address << 1) | 1) & EEPROM_MASK] = V;
+          break;
+       case 0xC6:
+          EEPROM_Address &= 0xFF00; EEPROM_Address |= (V << 0);

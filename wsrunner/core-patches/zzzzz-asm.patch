@@ -1,0 +1,307 @@
+diff --git a/Makefile b/Makefile
+index 878e147..097d5db 100644
+--- a/Makefile
++++ b/Makefile
+@@ -560,6 +560,11 @@ ifeq ($(NO_GCC),1)
+ endif
+ 
+ OBJECTS := $(SOURCES_CXX:.cpp=.o) $(SOURCES_C:.c=.o)
++# VCkit (zzzzz-asm.patch): VCkit's ARM assembly V30 core (build.sh copies it in
++# from wsrunner/core-asm); on other CPUs the file assembles to nothing
++OBJECTS += mednafen/wswan/v30fast.o
++%.o: %.S
++	$(CC) $(CFLAGS) -c $< -o $@
+ 
+ all: $(TARGET)
+ 
+diff --git a/mednafen/wswan/v30fast.h b/mednafen/wswan/v30fast.h
+new file mode 100644
+index 0000000..d24a44d
+--- /dev/null
++++ b/mednafen/wswan/v30fast.h
+@@ -0,0 +1,53 @@
++/* VCkit (zzzzz-asm.patch): state shared by the C V30 core (v30mz.c) and
++ * VCkit's own ARM assembly V30 core (v30fast.S). Both run on the same
++ * registers, so handing an instruction from one to the other costs nothing
++ * but the program counter and the cycle counter. The assembly file reads
++ * these fields by fixed byte offsets; the _Static_asserts in v30mz.c fail the
++ * build if this layout ever moves. */
++#ifndef VCKIT_V30FAST_H
++#define VCKIT_V30FAST_H
++
++#include <stdint.h>
++
++typedef union
++{                   /* eight general registers */
++   uint16_t w[8];    /* viewed as 16 bits registers */
++   uint8_t  b[16];   /* or as 8 bit registers */
++} v30mz_basicregs_t;
++
++typedef struct
++{
++   v30mz_basicregs_t regs;
++   uint16_t	sregs[4];
++
++   uint16_t	pc;
++
++   int32_t	SignVal;
++   uint32_t  AuxVal, OverVal, ZeroVal, CarryVal, ParityVal; /* 0 or non-0 valued flags */
++   uint8_t TF, IF, DF;
++} v30mz_regs_t;
++
++typedef struct
++{
++   v30mz_regs_t i;          /*   0: the V30 registers (Mednafen's "I") */
++   uint8_t pad[8];
++   uint8_t *rom_page[16];   /*  64: host address of each 64 KB bank, NULL = slow (wswan-memory.c) */
++   uint32_t eb_ds;          /* 128: base address for DS0 operands (DS0*16, or the prefix's) */
++   uint32_t eb_ss;          /* 132: same for SS operands */
++   uint8_t *pcbase;         /* 136: host address of PS:0000 for the current code window */
++   uint8_t *pclo;           /* 140: lowest host address of the window (for short jumps) */
++   uint32_t tsk;            /* 144: v30mz_timestamp + v30mz_ICount at entry (does not change while running) */
++   const uint8_t *sample_pos; /* 148: &SampleRAMPos (sound.c) */
++   int32_t *icount_p;       /* 152: &v30mz_ICount */
++   uint32_t *ts_p;          /* 156: &v30mz_timestamp */
++   uint32_t pfx_base;       /* 160: segment base of the latest prefix (Mednafen's prefix_base, kept in save states) */
++   uint16_t eo;             /* 164: offset of the last memory operand (Mednafen's EO; LEA with a
++                             * register operand reuses it, so both cores keep it) */
++   uint32_t ea;             /* 168: address of the last memory operand (Mednafen's EA; LES, LDS
++                             * and far jumps/calls with a register operand reuse it) */
++} vckit_v30_t;
++
++extern vckit_v30_t vckit_v30;
++#define vckit_rom_page (vckit_v30.rom_page)
++
++#endif
+diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
+index feaa8bc..968dfeb 100644
+--- a/mednafen/wswan/v30mz.c
++++ b/mednafen/wswan/v30mz.c
+@@ -28,6 +28,7 @@
+ */
+ 
+ #include <string.h>
++#include <stddef.h>
+ 
+ #include "interrupt.h"
+ #include "wswan.h"
+@@ -218,7 +219,7 @@ typedef enum
+ 	{										\
+ 		I.pc = (uint16)(I.pc+tmp);			\
+ 		CLK(3);	\
+-		return;								\
++		JMP_DONE;	/* zzzzz-asm.patch: was "return", see DoOP */	\
+ 	}
+ 
+ #define ADJ4(param1,param2)					\
+@@ -320,23 +321,10 @@ typedef enum
+ 	}
+ 
+ 
+-typedef union
+-{                   /* eight general registers */
+-   uint16 w[8];    /* viewed as 16 bits registers */
+-   uint8  b[16];   /* or as 8 bit registers */
+-} v30mz_basicregs_t;
+-
+-typedef struct
+-{
+-   v30mz_basicregs_t regs;
+-   uint16	sregs[4];
+-
+-   uint16	pc;
+-
+-   int32	SignVal;
+-   uint32  AuxVal, OverVal, ZeroVal, CarryVal, ParityVal; /* 0 or non-0 valued flags */
+-   uint8 TF, IF, DF;
+-} v30mz_regs_t;
++#include "v30fast.h"   /* zzzzz-asm.patch: v30mz_regs_t now lives there */
++#if defined(__arm__) && !defined(VCKIT_NO_ASM)
++#define VCKIT_V30_ASM 1   /* the assembly core is ARM code; other builds (the PC test) use only C */
++#endif
+ 
+ static void (*cpu_writemem20_p)(uint32,uint8) = NULL;
+ static uint8 (*cpu_readport_p)(uint32) = NULL;
+@@ -352,7 +340,6 @@ static uint8 (*cpu_readmem20_p)(uint32) = NULL;
+  * handlers) keep the pointers. Same results: bank 1 (SRAM) and all writes
+  * still go through the full memory code. */
+ extern uint8 wsRAM[65536];
+-extern uint8 *vckit_rom_page[16];
+ extern bool vckit_fast_mem;
+ uint8 WSwan_readmem20(uint32 A);
+ void WSwan_writemem20(uint32 A, uint8 V);
+@@ -464,7 +451,19 @@ static INLINE uint16 PhysRead16(uint32 addr)
+ uint32 v30mz_timestamp;
+ int32 v30mz_ICount;
+ 
+-static v30mz_regs_t I;
++/* zzzzz-asm.patch: the registers are part of the block the assembly core
++ * shares (v30fast.h); "I" is still how this file names them */
++vckit_v30_t vckit_v30;
++#define I (vckit_v30.i)
++_Static_assert(offsetof(v30mz_regs_t, sregs) == 16 && offsetof(v30mz_regs_t, pc) == 24, "v30fast.S offsets");
++_Static_assert(offsetof(v30mz_regs_t, SignVal) == 28 && offsetof(v30mz_regs_t, AuxVal) == 32, "v30fast.S offsets");
++_Static_assert(offsetof(v30mz_regs_t, OverVal) == 36 && offsetof(v30mz_regs_t, ZeroVal) == 40, "v30fast.S offsets");
++_Static_assert(offsetof(v30mz_regs_t, CarryVal) == 44 && offsetof(v30mz_regs_t, ParityVal) == 48, "v30fast.S offsets");
++_Static_assert(offsetof(v30mz_regs_t, TF) == 52 && offsetof(v30mz_regs_t, IF) == 53 && offsetof(v30mz_regs_t, DF) == 54, "v30fast.S offsets");
++_Static_assert(offsetof(vckit_v30_t, rom_page) == 64 && offsetof(vckit_v30_t, eb_ds) == 128, "v30fast.S offsets");
++_Static_assert(offsetof(vckit_v30_t, pcbase) == 136 && offsetof(vckit_v30_t, tsk) == 144, "v30fast.S offsets");
++_Static_assert(offsetof(vckit_v30_t, sample_pos) == 148 && offsetof(vckit_v30_t, pfx_base) == 160, "v30fast.S offsets");
++_Static_assert(offsetof(vckit_v30_t, eo) == 164 && offsetof(vckit_v30_t, ea) == 168, "v30fast.S offsets");
+ 
+ /* VCkit (v30-speed.patch): the interrupt check runs before every
+  * instruction; done inline (two variables) instead of a call into
+@@ -475,11 +474,11 @@ void v30mz_int(uint32 vector, bool IgnoreIF);
+ #define WSwan_InterruptCheck() do { if(__builtin_expect(IOn_Cache, 0)) v30mz_int(IVector_Cache, false); } while(0)
+ static bool InHLT;
+ 
+-static uint32 prefix_base;	/* base address of the latest prefix segment */
++#define prefix_base (vckit_v30.pfx_base)	/* base address of the latest prefix segment (zzzzz-asm.patch: shared, see v30fast.h) */
+ static int8 seg_prefix;		/* prefix segment indicator */
+ 
+-static uint32 EA;
+-static uint16 EO;
++#define EA (vckit_v30.ea)   /* zzzzz-asm.patch: shared, see v30fast.h */
++#define EO (vckit_v30.eo)   /* zzzzz-asm.patch: shared, see v30fast.h */
+ static uint16 E16;
+ 
+ static unsigned EA_000(void) { EO=I.regs.w[BW]+I.regs.w[IX]; EA=DefaultBase(DS0)+EO; return EA; }
+@@ -911,6 +910,12 @@ static INLINE __attribute__((always_inline)) void DoOP(uint8 opcode)
+ #define OP(num, func_name) case num: if(!V30_HOT(num)) goto cold;
+ #define OP_EPILOGUE break
+ #define NEXT_PREFIXED(op) do { opcode = (op); goto redispatch; } while(0)
++/* zzzzz-asm.patch: a taken conditional jump used to leave with "return",
++ * which here skipped the "seg_prefix = false" below: after a segment prefix
++ * in front of a taken Jcc (rare), the prefix stayed on for the next
++ * instruction. The original Mednafen code cleared it (the prefix handler
++ * cleared it after its call), so this goes back to that. */
++#define JMP_DONE goto op_done
+ 
+ redispatch:
+    switch(opcode)
+@@ -919,6 +924,7 @@ redispatch:
+          goto cold;
+ #include "v30mz-ops.inc"
+    }
++op_done:
+    seg_prefix = false;
+    return;
+ 
+@@ -927,6 +933,7 @@ cold:
+    seg_prefix = false;
+ #undef OP
+ #undef NEXT_PREFIXED
++#undef JMP_DONE
+ }
+ 
+ /* every handler; reached only for opcodes outside the hot set (a prefix byte
+@@ -936,6 +943,7 @@ static void __attribute__((noinline)) DoOP_cold(uint8 opcode)
+ {
+ #define OP(num, func_name) case num:
+ #define NEXT_PREFIXED(op) DoOP_cold(op)
++#define JMP_DONE return
+    switch(opcode)
+    {
+       default:
+@@ -945,6 +953,7 @@ static void __attribute__((noinline)) DoOP_cold(uint8 opcode)
+    }
+ #undef OP
+ #undef NEXT_PREFIXED
++#undef JMP_DONE
+ }
+ 
+ 
+@@ -1030,6 +1039,54 @@ void v30mz_execute(int cycles)
+       v30mz_execute_inner(cycles);
+ }
+ 
++#ifdef VCKIT_V30_ASM
++/* VCkit (zzzzz-asm.patch): VCkit's own ARM assembly V30 core (v30fast.S) runs
++ * the common instructions; for everything else it calls back in here, and
++ * this file's handlers run that one instruction on the same registers. These
++ * are the doors between the two. Each one does exactly what the C loop below
++ * does around an instruction: the instruction, then (if cycles are left) the
++ * interrupt check before the next one. They return 1 if the next instruction
++ * should run (cycles left), 0 to stop. The assembly core has already stored
++ * the program counter and the cycle counters (v30fast.S, v_sync). */
++int vckit_v30_asm = 1;   /* 0 = always the C loop (the PC test bench switches it) */
++void vckit_v30_run(void);
++
++int vckit_v30_fallback(uint32 op)   /* op = the opcode byte, already fetched */
++{
++   vckit_cnt_insn++;   /* zz-measure's counter now counts the instructions run in C */
++   DoOP_cold(op);
++   seg_prefix = false;
++   if(v30mz_ICount <= 0)
++      return 0;
++   WSwan_InterruptCheck();
++   return 1;
++}
++
++int vckit_v30_fallback_pfx(uint32 op)   /* same, after a segment prefix (the assembly core has set prefix_base) */
++{
++   seg_prefix = true;
++   return vckit_v30_fallback(op);
++}
++
++int vckit_v30_step(void)   /* the whole instruction, fetched here (code near a bank or segment edge, or not in fast memory) */
++{
++   return vckit_v30_fallback(FETCHOP);
++}
++
++int vckit_v30_step_pfx(void)   /* same, for the instruction after a segment prefix */
++{
++   seg_prefix = true;
++   return vckit_v30_fallback(FETCHOP);
++}
++
++/* memory access the assembly core hands over: reads outside the page table
++ * (cartridge SRAM), writes outside internal RAM, and internal RAM writes
++ * that touch the sound wave table, tiles or the colour palette */
++uint8 vckit_v30_rd(uint32 A) { return cpu_readmem20(A); }
++void vckit_v30_wr(uint32 A, uint32 V) { cpu_writemem20(A, V); }
++void vckit_v30_ramw(uint32 offset, uint32 V) { vckit_ram_write(offset, V); }
++#endif
++
+ static void v30mz_execute_inner(int cycles)
+ {
+    v30mz_ICount += cycles;
+@@ -1052,6 +1109,23 @@ static void v30mz_execute_inner(int cycles)
+       }
+    }
+ 
++#ifdef VCKIT_V30_ASM
++   /* the WonderWitch's flash keeps its own memory handlers: C loop only */
++   if(vckit_v30_asm && vckit_fast_mem)
++   {
++      if(v30mz_ICount > 0)
++      {
++         WSwan_InterruptCheck();
++         vckit_v30.sample_pos = &SampleRAMPos;
++         vckit_v30.icount_p = &v30mz_ICount;
++         vckit_v30.ts_p = &v30mz_timestamp;
++         vckit_v30.tsk = v30mz_timestamp + v30mz_ICount;
++         vckit_v30_run();   /* returns once the cycles are used up */
++      }
++      return;
++   }
++#endif
++
+    while(v30mz_ICount > 0) 
+    {
+ 
+diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
+index b2d6cf4..a09f766 100644
+--- a/mednafen/wswan/wswan-memory.c
++++ b/mednafen/wswan/wswan-memory.c
+@@ -60,7 +60,9 @@ static uint8 BankSelector[4];
+ /* VCkit (vckit-fast-memory.patch): where each 64 KB ROM bank (2-15) starts,
+  * the same sums as ReadMemCore below, redone on every bank switch, reset and
+  * state load, so the CPU core can read ROM without calling in here. */
+-uint8 *vckit_rom_page[16];
++/* zzzzz-asm.patch: the table now lives in the V30 state block (v30fast.h), so the
++ * assembly core reaches it from its one base register */
++#include "v30fast.h"
+ bool vckit_fast_mem;
+ 
+ static bool IsWW;

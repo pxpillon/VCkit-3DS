@@ -82,10 +82,24 @@ int main(int argc, char **argv)
    retro_set_environment(env); retro_set_video_refresh(video); retro_set_audio_sample(audio_s);
    retro_set_audio_sample_batch(audio_b); retro_set_input_poll(poll); retro_set_input_state(input);
    retro_init();
+   /* VCKIT_ASM_OFF=lo-hi (hex opcodes): those opcodes go to the C core instead
+    * of the assembly core's handlers (to find which handler differs) */
+   if (getenv("VCKIT_ASM_OFF"))
+   {
+      void **optab = dlsym(lib, "vckit_v30_optab"), **pftab = dlsym(lib, "vckit_v30_pftab");
+      void *fb = dlsym(lib, "vckit_v30_fb"), *fbp = dlsym(lib, "vckit_v30_fbp");
+      unsigned lo = 0, hi = 255, op;
+      sscanf(getenv("VCKIT_ASM_OFF"), "%x-%x", &lo, &hi);
+      if (optab && pftab && fb && fbp)
+         for (op = lo; op <= hi && op < 256; op++)
+            if (getenv("VCKIT_ASM_PFX_OFF") || (op != 0x26 && op != 0x2e && op != 0x36 && op != 0x3e)) { optab[op] = fb; pftab[op] = fbp; }
+   }
    if (!retro_load_game(&gi)) { printf("load failed\n"); return 0; }
+   int *trace = dlsym(lib, "vckit_trace"), trace_from = getenv("VCKIT_TRACE_FROM") ? atoi(getenv("VCKIT_TRACE_FROM")) : -1;
    for (i = 0; i < frames; i++)
    {
       size_t n;
+      if (trace && trace_from >= 0) *trace = i >= trace_from && i <= trace_from + (getenv("VCKIT_TRACE_N") ? atoi(getenv("VCKIT_TRACE_N")) : 1);
       int hidden;
       seed = seed * 1103515245u + 12345u;
       hidden = (seed >> 16) % 3 == 0;   /* about a third of the frames hidden */
@@ -97,6 +111,11 @@ int main(int argc, char **argv)
       if (n > sizeof(st)) n = sizeof(st);
       memset(st, 0, n);
       retro_serialize(st, n);
+      if (getenv("VCKIT_DUMP_STATE") && i == atoi(getenv("VCKIT_DUMP_STATE")))
+      {
+         FILE *o = fopen("state.bin", "wb");
+         if (o) { fwrite(st, 1, n, o); fclose(o); }
+      }
       printf("%d %d %016llx %016llx %016llx\n", i, drawn, drawn ? (unsigned long long)h_pic : 0ULL,
             (unsigned long long)h_snd, (unsigned long long)fnv(1469598103934665603ULL, st, n));
    }

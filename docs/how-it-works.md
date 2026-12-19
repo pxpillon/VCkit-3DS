@@ -1731,3 +1731,88 @@ is still at about half speed: its V30 alone takes ~19 ms a frame.
 - A caution from 0.2.8-0.2.10: changes that should make no difference (one write call instead of two)
   moved the V30 time by ~5%. Where code lands in the instruction cache matters as much as its size,
   so every step has to be measured on the console.
+
+**0.2.12 result (tested 2026-12-19):** slower. Kerorican went from 15.17 to 15.74 ms per refresh (V30
+7.16 -> 7.60 ms), Klonoa's V30 5.1 -> 5.2 ms. Silversword's hidden frame improved a bit (18.47 ->
+17.68 ms) but it still needs the V30 about twice as fast. Conclusion: tuning the C code moves things by
+about 5% either way; a 2x gain needs a different kind of CPU core. Dropped in 0.2.13.
+
+### 0.2.13 (side branch, built 2026-12-19): VCkit's own assembly V30 core
+Roxy said go for it (2026-12-19). This is a new CPU core for the common instructions, hand-written in
+ARM assembly for the old 3DS, in `wsrunner/core-asm/v30fast.S`. It's VCkit's own code. The ideas come
+from how fast GBA/DS-era emulators work, NitroSwan's ARMV30MZ among them; we read how it works but
+took no code from it (it has no license).
+
+**Why the C core is slow on the o3ds:** for every byte of every instruction it works out
+segment * 16 + offset, looks the 64 KB bank up in the page table and stores the new PC back to
+memory. Every instruction goes through a `switch` with a bounds check. The V30 registers live in
+memory, and each memory operand calls a function through a pointer table (`GetEA`).
+
+**What the assembly core does differently:**
+- **Fast PC.** The program counter is kept as a direct pointer into the ROM (or RAM) the code is in.
+  Fetching a byte is one ARM load (`ldrb r0, [PCP], #1`).
+- **Threaded dispatch.** Each instruction ends by loading the next opcode and jumping straight to its
+  handler through a 256-entry table. There is no loop and no switch.
+- **Pinned registers.** The pointer to the CPU state, the PC pointer, the cycle counter, the opcode
+  table and the PC limit stay in ARM registers for the whole run.
+- **Memory access** is a few small subroutines: a page-table read, and a write that stores straight
+  into internal RAM below 0x2000. Anything else goes to the same C code as before: tiles, maps and
+  the palette, the sound's wave table, SRAM and other banks.
+- **Memory operands** (ModRM) are decoded by one routine with a jump table over the 8 address forms.
+
+**How it stays exactly like the C core:**
+- **Shared registers.** Both cores use the same register block (`vckit_v30` in `v30fast.h`;
+  Mednafen's `I`, plus `EA`, `EO` and `prefix_base`, are now fields of it). Handing an instruction
+  over costs only storing the PC and the cycle counter.
+- **Hand-off.** An opcode without an assembly handler goes to the C handler (`vckit_v30_fallback`),
+  then the assembly core reads everything back. This covers ports, interrupts, STI/CLI, POPF/IRET,
+  string instructions, multiply/divide, shifts, far jumps and segment loads. C may have switched a
+  bank or taken an interrupt in the meantime.
+- **Cycles** are counted where the C handler counts them. The sound reads the clock during some RAM
+  writes, so it has to see the same time. The timestamp is never stored while running: timestamp +
+  cycles left stays constant, so it's worked out only when C needs it.
+- **The code window.** The fast PC is only used while the whole next instruction lies in the same
+  64 KB bank and the same 64 KB segment. Near an edge, or for code that isn't in fast memory
+  (cartridge SRAM), C runs that one instruction.
+- **The interrupt check is skipped between assembly instructions.** C checks before every
+  instruction, but only C code can make an interrupt pending or set IF: port writes, STI, POPF, IRET
+  and interrupts are all done in C, and C checks right after each instruction it runs. Between
+  assembly instructions the check would always find nothing.
+- **Segment prefixes** (e.g. `CS:`) switch the operand base for one instruction. The next opcode goes
+  through a second table, which sends opcodes without a handler to C with the prefix set. A third
+  table puts the bases back before the instruction after that.
+- WonderWitch carts keep the C loop: their flash has its own memory handlers.
+
+**First set of instructions in assembly:** the 48 ALU forms (ADD/OR/ADC/SBB/AND/SUB/XOR/CMP), group
+80-83, TEST, INC/DEC and PUSH/POP of word registers, MOV (all register/memory/immediate forms and
+A0-A3), LEA, XCHG with AW, NOP, CBW, CWD, the conditional jumps except JP/JNP, JMP short and near,
+CALL near, RET, LOOP and the four segment prefixes. Flags are kept in Mednafen's own form (the same
+values, same fields), so the C handlers read them unchanged. ARM-native flags could come later.
+
+**A bug found on the way, in VCkit's own v30-tight.patch (0.1.13):** a taken conditional jump left
+`DoOP` with `return`, which skipped `seg_prefix = false`. After a segment prefix in front of a taken
+jump (rare), the prefix stayed on for the next instruction. The original Mednafen code cleared it.
+Fixed in the C core too (`JMP_DONE`).
+
+**Testing:**
+- `wsrunner/pctest/cpu/` (new) is a lockstep test bench. It runs random V30 programs (mostly
+  well-formed instructions, mixed with random bytes) through both cores and compares the whole
+  machine after every short run: registers, flags, cycle counters, timestamp, RAM, SRAM and a log of
+  every port access, slow memory access, sound catch-up and palette write. It's built for ARM Linux
+  and run with qemu-arm. `STEP=1` runs one instruction at a time to find the first one that differs.
+  - It found three real mismatches. Mednafen's `EA` and `EO` are reused across instructions by
+    LES/LDS, far jumps with a register operand and LEA with a register operand, so they had to become
+    shared. `prefix_base` ends up in save states, so it was shared too.
+  - Result: 0 differences over 300 programs (22 million V30 cycles).
+- `wsrunner/pctest/run.sh` gained `ARM=1` (build both cores for ARM, run them with qemu) and `AX`/`BX`
+  (extra flags per side). The 500-ROM frame test compares the C core (`AX=-DVCKIT_NO_ASM`) with the
+  assembly core.
+- The log's instruction counts now count only the instructions run in C (the ones the assembly core
+  hands over), so they show how much still falls back.
+
+**A Mednafen bug found by the frame test (fix-eeprom.patch, new):** on carts with no internal-cart
+EEPROM save, `eeprom_size` is 0, and Mednafen masks the EEPROM address with `eeprom_size - 1`, which
+is then 0xFFFFFFFF. A game that touches ports C4/C5 anyway reads and writes far outside the EEPROM
+buffer and corrupts whatever memory sits there. Which memory gets hit depends on how the build lays
+memory out, so it showed up as one ROM (out of 500) acting differently between two builds. The
+patch masks with 0 instead when there is no EEPROM, so those accesses stay at byte 0.

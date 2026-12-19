@@ -210,12 +210,12 @@ static void measure_second(int frames)
    }
    if (frames)
    {
-      dlog("emulated, per WonderSwan frame: %u V30 instructions, %u of %u CPU cycles halted (waiting), %.1f tile rows decoded; per drawn frame: lines with background %.0f, foreground %.0f, sprites %.0f, sprite rows drawn %.0f",
+      dlog("emulated, per WonderSwan frame: %u V30 instructions run in C (0.2.13: only those the assembly core hands over), %u of %u CPU cycles halted (waiting), %.1f tile rows decoded; per drawn frame: lines with background %.0f, foreground %.0f, sprites %.0f, sprite rows drawn %.0f",
             vckit_cnt_insn / frames, vckit_cnt_halt_cycles / frames, vckit_cnt_exec_cycles / frames,
             (double)vckit_cnt_tile_decode / frames,
             shown ? (double)vckit_cnt_lines_bg / shown : 0, shown ? (double)vckit_cnt_lines_fg / shown : 0,
             shown ? (double)vckit_cnt_lines_spr / shown : 0, shown ? (double)vckit_cnt_spr_visits / shown : 0);
-      dlog("emulated, per WonderSwan frame: memory writes %u, slow memory reads %u, port writes %u, port reads %u, sound updates %u, sound steps %u",
+      dlog("emulated, per WonderSwan frame: memory writes through C %u, slow memory reads %u, port writes %u, port reads %u, sound updates %u, sound steps %u",
             vckit_cnt_mem_writes / frames, vckit_cnt_mem_reads_slow / frames, vckit_cnt_port_writes / frames,
             vckit_cnt_port_reads / frames, vckit_cnt_snd_updates / frames, vckit_cnt_snd_steps / frames);
    }
@@ -2411,7 +2411,7 @@ static bool bench_run(struct retro_game_info *gi)
       dlog("benchmark (2 passes, %d drawn + %d hidden frames, emulator only): %s", count[0], count[1], line);
       for (i = 0; i < 2; i++)
          if (pn[i][0] && pn[i][1])
-            dlog("benchmark pass %d (%s): drawn %.2f ms, hidden %.2f ms; V30 instructions per frame: drawn %.0f, hidden %.0f",
+            dlog("benchmark pass %d (%s): drawn %.2f ms, hidden %.2f ms; V30 instructions run in C per frame: drawn %.0f, hidden %.0f",
                   i + 1, i ? "drawn frames on the even frames" : "drawn frames on the odd frames",
                   psum[i][0] / TICKS_PER_MS / pn[i][0], psum[i][1] / TICKS_PER_MS / pn[i][1],
                   (double)pinsn[i][0] / tn[i][0], (double)pinsn[i][1] / tn[i][1]);

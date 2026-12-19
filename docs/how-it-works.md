@@ -1451,8 +1451,8 @@ per-second counts (each second alternates by one refresh, e.g. 74.8 / 75.8):
 - Refresh follows pixel clock / (H x 413) as predicted (pixel clock ~11.12 MHz). 357 gives ~75.4 Hz, 0.1-0.2%
   under the WonderSwan's 75.47: small enough for the sound to absorb with a tiny resample.
 - Roxy: the red / green square "flickered more orange" at the faster rates (red and green swapping every
-  refresh blend to yellow-orange; faster swaps blend more). The picture otherwise looked normal to her
-  (no reported shift, cut-off or garbling). Kept for ~10 s at 75.4 Hz, switched back cleanly every time.
+  refresh blend to yellow-orange; faster swaps blend more). She reported no other problem; whether the bar,
+  edges and picture looked right is still to confirm. Kept for ~10 s at 75.4 Hz, switched back cleanly every time.
 - So a real 75 Hz mode is possible on her o3ds. It needs every WonderSwan frame drawn in 13.25 ms.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),

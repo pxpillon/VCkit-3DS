@@ -1613,3 +1613,27 @@ Known, left as is:
   it not wait could save part of the 0.87 ms, but it needs care with the texture layout: a later step.
 - The benchmark's "per refresh about X of Y ms" uses the game's own refresh setting (Klonoa at 75 Hz,
   Kerorican at 60 Hz). Only compare a game with itself.
+
+### 0.2.8 (side branch): leaner code from the second review (built 2026-12-19)
+Roxy asked for a second pass looking for code that could be simpler or faster. All of it is in
+`zzz-small.patch` plus the runner fixes above. PC check: 0 of 500 ROMs differ.
+
+Drawing (about half of every drawn frame):
+- **Tile lookups inlined.** `wsGetTile` was a call into another file for every tile of every line
+  (29 tiles x 2 layers x 144 lines, about 8,400 calls per drawn frame). The usual case, a tile row
+  that's already in the cache, is now handled inline in `gfx.c` (`vckit_tile`). Only a row that has
+  to be rebuilt still calls `wsGetTile`.
+- **Mono shades worked out once per line.** Black-and-white games (Klonoa) looked up 4 shades per
+  tile per layer, about 230 lookups a line. Now the table for all 16 palettes is built once at the
+  start of the line, which is 64 lookups.
+- **1 MB table removed.** Mono tile rows were decoded through `tiles[256][256][2][8]`, a 1 MB table
+  built at start-up. Each lookup landed somewhere random in it and pushed useful data out of the
+  data cache. The bits are now worked out directly with shifts. Same values, 1 MB less memory.
+
+V30 memory access:
+- **16-bit reads:** one page-table lookup for both bytes, unless the word crosses a 64 KB page edge.
+  Before, it was two separate lookups.
+- **16-bit writes:** one call instead of two. The same two byte writes happen, low byte first.
+
+Sizes: the main V30 loop is 39.9 KB (38.6 in 0.2.7; the inline 16-bit read costs a little space but
+saves a lookup each time). The tile-cache module's memory went from about 1.1 MB to 132 KB.

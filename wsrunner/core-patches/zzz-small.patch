@@ -1,7 +1,252 @@
+diff --git a/mednafen/wswan/gfx.c b/mednafen/wswan/gfx.c
+index eca8c1f..daeffb6 100644
+--- a/mednafen/wswan/gfx.c
++++ b/mednafen/wswan/gfx.c
+@@ -362,6 +362,24 @@ unsigned long long vckit_lay_ticks[4];
+ unsigned vckit_cnt_lines_bg, vckit_cnt_lines_fg, vckit_cnt_lines_spr, vckit_cnt_spr_visits;
+ #define VCKIT_MARK(i) do { if (vckit_lay_on) { unsigned long long n_ = vckit_prof_clock(); vckit_lay_ticks[i] += n_ - t_mark; t_mark = n_; } } while (0)
+ 
++/* zzz-small.patch (0.2.8): wsGetTile was a call into tcache.c for every tile
++ * of every line (29 x 2 layers x 144 lines, ~8400 calls a drawn frame). The
++ * common case, a row already in the cache, is now done right here; only a
++ * row that must be rebuilt calls wsGetTile (same code as before). */
++extern uint8 wsTCache[], wsTCache2[], wsTCacheFlipped[], wsTCacheFlipped2[];
++extern uint8 wsTCacheUpdate[], wsTCacheUpdate2[];
++static INLINE const uint8 *vckit_tile(uint32 number, uint32 line, int flipv, int fliph, int bank)
++{
++   bool second = bank && (wsVMode & 0x07);
++   if(!(second ? wsTCacheUpdate2 : wsTCacheUpdate)[number])
++      return wsGetTile(number, line, flipv, fliph, bank);
++   if(flipv)
++      line = 7 - line;
++   if(second)
++      return (fliph ? wsTCacheFlipped2 : wsTCache2) + ((number << 6) | (line << 3));
++   return (fliph ? wsTCacheFlipped : wsTCache) + ((number << 6) | (line << 3));
++}
++
+ void wsScanline(uint16 *target, int depth)
+ {
+    unsigned long long t_mark = vckit_lay_on ? vckit_prof_clock() : 0;
+@@ -369,10 +387,24 @@ void wsScanline(uint16 *target, int depth)
+    uint8		b_bg[256];
+    uint8		b_bg_pal[256];
+    const uint8 *row;
+-   uint32 mono_lut[4];
+    /* VCkit (vckit-render.patch): a tile row that is all colour 0 */
+ #define ROW_EMPTY(r) vckit_row_empty(r)
+ 
++   /* zzz-small.patch (0.2.8): mono shades of all 16 palettes, worked out once
++    * per line (64 lookups) instead of 4 per tile per layer (~230 a line) */
++   uint8 mono_tab[16][4];
++   if(!wsVMode)
++   {
++      int p_;
++      for(p_ = 0; p_ < 16; p_++)
++      {
++         mono_tab[p_][0] = wsColors[wsMonoPal[p_][0]];
++         mono_tab[p_][1] = wsColors[wsMonoPal[p_][1]];
++         mono_tab[p_][2] = wsColors[wsMonoPal[p_][2]];
++         mono_tab[p_][3] = wsColors[wsMonoPal[p_][3]];
++      }
++   }
++
+    if(!wsVMode)
+       /* Mono mode: BGColor selects one of the eight pool colors
+        * (ports 0x1C-0x1F). Upstream indexes wsColors[8] with the
+@@ -400,7 +432,7 @@ void wsScanline(uint16 *target, int depth)
+          b2=wsRAM[map_a+(startindex<<1)+1];
+          palette=(b2>>1)&15;
+          b2=(b2<<8)|b1;
+-         row = wsGetTile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
++         row = vckit_tile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
+          /* VCkit (vckit-render2.patch): a tile row is 8 bytes, read as two
+           * words. A row with no transparent pixel is copied whole. */
+          memcpy(&w0, row, 4);
+@@ -430,10 +462,7 @@ void wsScanline(uint16 *target, int depth)
+          else
+          {
+             int x;
+-            mono_lut[0] = wsColors[wsMonoPal[palette][0]];
+-            mono_lut[1] = wsColors[wsMonoPal[palette][1]];
+-            mono_lut[2] = wsColors[wsMonoPal[palette][2]];
+-            mono_lut[3] = wsColors[wsMonoPal[palette][3]];
++            const uint8 *mono_lut = mono_tab[palette];
+             if(!(palette & 4) || !(VCKIT_HASZERO(w0) | VCKIT_HASZERO(w1)))
+             {
+                for(x = 0; x < 8; x++)
+@@ -496,7 +525,7 @@ next_bg_tile:
+          b2=wsRAM[map_a+(startindex<<1)+1];
+          palette=(b2>>1)&15;
+          b2=(b2<<8)|b1;
+-         row = wsGetTile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
++         row = vckit_tile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
+          memcpy(&w0, row, 4);
+          memcpy(&w1, row + 4, 4);
+ 
+@@ -527,21 +556,18 @@ next_bg_tile:
+          else
+          {
+             int x;
+-            mono_lut[0] = wsColors[wsMonoPal[palette][0]] | 0x10;
+-            mono_lut[1] = wsColors[wsMonoPal[palette][1]] | 0x10;
+-            mono_lut[2] = wsColors[wsMonoPal[palette][2]] | 0x10;
+-            mono_lut[3] = wsColors[wsMonoPal[palette][3]] | 0x10;
++            const uint8 *mono_lut = mono_tab[palette];   /* | 0x10 below: foreground */
+             if((palette & 4) && !(w0 | w1)) goto next_fg_tile;
+             if(!windowtype && (!(palette & 4) || !(VCKIT_HASZERO(w0) | VCKIT_HASZERO(w1))))
+             {
+                for(x = 0; x < 8; x++)
+-                  dst[x] = mono_lut[row[x]];
++                  dst[x] = mono_lut[row[x]] | 0x10;
+             }
+             else
+             {
+                for(x = 0; x < 8; x++)
+                   if((row[x] || !(palette & 4)) && win[x])
+-                     dst[x] = mono_lut[row[x]];
++                     dst[x] = mono_lut[row[x]] | 0x10;
+             }
+          }
+ next_fg_tile:
+@@ -595,7 +621,7 @@ next_fg_tile:
+             as = SpriteTable[FrameWhichActive][h][1];
+             palette = ((as >> 1) & 0x7);
+             ts |= (as&1) << 8;
+-            row = wsGetTile(ts, ys, as & 0x80, as & 0x40, 0);
++            row = vckit_tile(ts, ys, as & 0x80, as & 0x40, 0);
+             memcpy(&w0, row, 4);
+             memcpy(&w1, row + 4, 4);
+ 
+@@ -626,7 +652,7 @@ next_fg_tile:
+                for(x = 0; x < 8; x++)
+                   if((row[x] || !see0) && (front || !(dst[x] & 0x10)) &&
+                         (!sprwin || in_window[7 + xs + x] == want_in))
+-                     dst[x] = wsColors[wsMonoPal[8 + palette][row[x]]] | (dst[x] & 0x10);
++                     dst[x] = mono_tab[8 + palette][row[x]] | (dst[x] & 0x10);
+             }
+          }
+       }
+diff --git a/mednafen/wswan/tcache.c b/mednafen/wswan/tcache.c
+index 049ce1d..38f931d 100644
+--- a/mednafen/wswan/tcache.c
++++ b/mednafen/wswan/tcache.c
+@@ -23,7 +23,6 @@
+ #include "../mednafen-types.h"
+ #include "wswan-memory.h"
+ 
+-static uint8	tiles[256][256][2][8];
+ uint8	wsTCache[512*64];			
+ uint8	wsTCache2[512*64];			
+ uint8	wsTCacheFlipped[512*64];
+@@ -68,31 +67,22 @@ void wsSetVideo(int number,bool force)
+    }
+ }
+ 
++/* zzz-small.patch (0.2.8): the 2-colour-bit (2 bpp) tile rows are worked out
++ * from the two bytes directly (bit 7-x of each = pixel x; flipped: bit x)
++ * instead of from a 1 MB table built at start, which also pushed the rest out
++ * of the data cache on every lookup. Same values. */
+ void wsMakeTiles(void)
+ {
+-   int	x,y,b0,b1,b2,b3,b4,b5,b6,b7;
+-   for(x=0;x<256;x++)
+-      for(y=0;y<256;y++)
+-      {
+-         b0=(x&128)>>7;b1=(x&64)>>6;b2=(x&32)>>5;b3=(x&16)>>4;b4=(x&8)>>3;b5=(x&4)>>2;b6=(x&2)>>1;b7=(x&1);
+-         b0|=(y&128)>>6;b1|=(y&64)>>5;b2|=(y&32)>>4;b3|=(y&16)>>3;b4|=(y&8)>>2;b5|=(y&4)>>1;b6|=(y&2);b7|=(y&1)<<1;
+-         tiles[x][y][0][0]=b0;
+-         tiles[x][y][0][1]=b1;
+-         tiles[x][y][0][2]=b2;
+-         tiles[x][y][0][3]=b3;
+-         tiles[x][y][0][4]=b4;
+-         tiles[x][y][0][5]=b5;
+-         tiles[x][y][0][6]=b6;
+-         tiles[x][y][0][7]=b7;
+-         tiles[x][y][1][0]=b7;
+-         tiles[x][y][1][1]=b6;
+-         tiles[x][y][1][2]=b5;
+-         tiles[x][y][1][3]=b4;
+-         tiles[x][y][1][4]=b3;
+-         tiles[x][y][1][5]=b2;
+-         tiles[x][y][1][6]=b1;
+-         tiles[x][y][1][7]=b0;
+-      }
++}
++
++static INLINE void vckit_row2(uint8 *dst, uint8 *dstf, uint32 byte0, uint32 byte1)
++{
++   int k;
++   for(k = 0; k < 8; k++)
++   {
++      dst[k]  = ((byte0 >> (7 - k)) & 1) | (((byte1 >> (7 - k)) & 1) << 1);
++      dstf[k] = ((byte0 >> k) & 1) | (((byte1 >> k) & 1) << 1);
++   }
+ }
+ 
+ /* VCkit (vckit-render.patch): returns the cached row instead of copying
+@@ -179,22 +169,8 @@ const uint8 *wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
+                {
+                   byte0=wsRAM[t_adr++];
+                   byte1=wsRAM[t_adr++];
+-                  wsTCache[t_index]=tiles[byte0][byte1][0][0];
+-                  wsTCacheFlipped[t_index++]=tiles[byte0][byte1][1][0];
+-                  wsTCache[t_index]=tiles[byte0][byte1][0][1];
+-                  wsTCacheFlipped[t_index++]=tiles[byte0][byte1][1][1];
+-                  wsTCache[t_index]=tiles[byte0][byte1][0][2];
+-                  wsTCacheFlipped[t_index++]=tiles[byte0][byte1][1][2];
+-                  wsTCache[t_index]=tiles[byte0][byte1][0][3];
+-                  wsTCacheFlipped[t_index++]=tiles[byte0][byte1][1][3];
+-                  wsTCache[t_index]=tiles[byte0][byte1][0][4];
+-                  wsTCacheFlipped[t_index++]=tiles[byte0][byte1][1][4];
+-                  wsTCache[t_index]=tiles[byte0][byte1][0][5];
+-                  wsTCacheFlipped[t_index++]=tiles[byte0][byte1][1][5];
+-                  wsTCache[t_index]=tiles[byte0][byte1][0][6];
+-                  wsTCacheFlipped[t_index++]=tiles[byte0][byte1][1][6];
+-                  wsTCache[t_index]=tiles[byte0][byte1][0][7];
+-                  wsTCacheFlipped[t_index++]=tiles[byte0][byte1][1][7];
++                  vckit_row2(&wsTCache[t_index], &wsTCacheFlipped[t_index], byte0, byte1);
++                  t_index += 8;
+                }
+          }
+       }
+@@ -279,22 +255,8 @@ const uint8 *wsGetTile(uint32 number,uint32 line,int flipv,int fliph,int bank)
+                {
+                   byte0=wsRAM[t_adr++];
+                   byte1=wsRAM[t_adr++];
+-                  wsTCache2[t_index]=tiles[byte0][byte1][0][0];
+-                  wsTCacheFlipped2[t_index++]=tiles[byte0][byte1][1][0];
+-                  wsTCache2[t_index]=tiles[byte0][byte1][0][1];
+-                  wsTCacheFlipped2[t_index++]=tiles[byte0][byte1][1][1];
+-                  wsTCache2[t_index]=tiles[byte0][byte1][0][2];
+-                  wsTCacheFlipped2[t_index++]=tiles[byte0][byte1][1][2];
+-                  wsTCache2[t_index]=tiles[byte0][byte1][0][3];
+-                  wsTCacheFlipped2[t_index++]=tiles[byte0][byte1][1][3];
+-                  wsTCache2[t_index]=tiles[byte0][byte1][0][4];
+-                  wsTCacheFlipped2[t_index++]=tiles[byte0][byte1][1][4];
+-                  wsTCache2[t_index]=tiles[byte0][byte1][0][5];
+-                  wsTCacheFlipped2[t_index++]=tiles[byte0][byte1][1][5];
+-                  wsTCache2[t_index]=tiles[byte0][byte1][0][6];
+-                  wsTCacheFlipped2[t_index++]=tiles[byte0][byte1][1][6];
+-                  wsTCache2[t_index]=tiles[byte0][byte1][0][7];
+-                  wsTCacheFlipped2[t_index++]=tiles[byte0][byte1][1][7];
++                  vckit_row2(&wsTCache2[t_index], &wsTCacheFlipped2[t_index], byte0, byte1);
++                  t_index += 8;
+                }
+          }	
+       }
 diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
-index e1ef8f4..15a1b27 100644
+index e1ef8f4..5d6645e 100644
 --- a/mednafen/wswan/v30mz.c
 +++ b/mednafen/wswan/v30mz.c
+@@ -129,7 +129,7 @@ typedef enum
+ #define ReadByte(ea) ((uint8)PhysRead8((ea)))
+ #define ReadWord(ea) (PhysRead16((ea)))
+ #define WriteByte(ea,val) { cpu_writemem20((ea),val); }
+-#define WriteWord(ea,val) { cpu_writemem20((ea),(uint8)(val)); cpu_writemem20(((ea)+1),(val)>>8); }
++#define WriteWord(ea,val) vckit_write16((ea), (uint16)(val))
+ 
+ #define read_port(port) cpu_readport(port)
+ #define write_port(port,val) cpu_writeport(port,val)
 @@ -359,19 +359,29 @@ void WSwan_writemem20(uint32 A, uint8 V);
  uint8 WSwan_readport(uint32 number);
  void WSwan_writeport(uint32 IOPort, uint8 V);
@@ -45,10 +290,48 @@ index e1ef8f4..15a1b27 100644
  }
  
 -static INLINE void cpu_writemem20(uint32 A, uint8 V)
-+static void __attribute__((noinline)) cpu_writemem20(uint32 A, uint8 V)   /* zzz-small.patch: one call */
++static INLINE __attribute__((always_inline)) void vckit_write8(uint32 A, uint8 V)
  {
     if(__builtin_expect(vckit_fast_mem, 1))
     {
+@@ -420,6 +430,19 @@ static INLINE void cpu_writemem20(uint32 A, uint8 V)
+       cpu_writemem20_p(A, V);
+ }
+ 
++static void __attribute__((noinline)) cpu_writemem20(uint32 A, uint8 V)   /* zzz-small.patch: one call */
++{
++   vckit_write8(A, V);
++}
++
++/* zzz-small.patch (0.2.8): a 16-bit write is one call too (was two): the
++ * same two byte writes, low byte first */
++static void __attribute__((noinline)) vckit_write16(uint32 A, uint16 V)
++{
++   vckit_write8(A, (uint8)V);
++   vckit_write8(A + 1, (uint8)(V >> 8));
++}
++
+ static INLINE uint8 cpu_readport(uint32 port)
+ {
+    return vckit_fast_mem ? WSwan_readport(port) : cpu_readport_p(port);
+@@ -435,9 +458,16 @@ static INLINE void cpu_writeport(uint32 port, uint8 V)
+ 
+ #define PhysRead8(addr) cpu_readmem20(addr)
+ 
++/* zzz-small.patch (0.2.8): one table lookup for both bytes when they are in
++ * the same 64 KB page (all but offset 0xFFFF); otherwise two reads as before */
+ static INLINE uint16 PhysRead16(uint32 addr)
+ {
+- uint16 ret = cpu_readmem20(addr);
++ const uint8 *page = vckit_rom_page[(addr >> 16) & 0xF];
++ uint32 o = addr & 0xFFFF;
++ uint16 ret;
++ if(__builtin_expect(page != NULL && o != 0xFFFF, 1))
++  return page[o] | (page[o + 1] << 8);
++ ret = cpu_readmem20(addr);
+  ret |= cpu_readmem20(addr + 1) << 8;
+  return ret;
+ }
 diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
 index 96603f1..b2d6cf4 100644
 --- a/mednafen/wswan/wswan-memory.c

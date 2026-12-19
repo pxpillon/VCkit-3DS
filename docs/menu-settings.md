@@ -104,6 +104,7 @@ The menu shows the filter by name ("Sharp bilinear") and each runner picks its o
 - **Mono palette** (A / B while paused, black-and-white games only; 27 of the core's palettes). Per game.
   Planned to become the shared "Palette" entry (below).
 - **Turn the screen** (SELECT in game) for vertical games; starts from the cartridge header.
+- **Benchmark spot** (Y while paused, 0.1.6): test builds only, a speed-measuring tool, not a menu entry.
 - **Game list / change game** (X while paused): test builds only. A game CIA has one game, so the full
   version doesn't need it.
 - **Audio filter** (`wswan_sound_low_pass`, the core's low-pass filter "to soften the sometimes harsh

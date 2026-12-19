@@ -1019,16 +1019,42 @@ Better than 0.1.4 (Kerorican 35.1, Klonoa 38.6 pictures/s) and a little better t
 Still about 2-2.4 ms short of a new picture on every refresh (drawn + 0.26 x hidden must be under ~15.5 ms).
 Runs where she played different scenes are noisy to compare, so the next build adds a fixed benchmark.
 
-### Planned next (0.1.6, not built yet)
+### 0.1.6: PGO record build + benchmark spot (built, waiting for Roxy's test)
 
-- Profile recording build (PGO), the same way as the GB runner (`runner/build.sh` CORE_PGO, `runner/source/main.c`
-  `pgo_write()`): core built with `-fprofile-generate -fprofile-info-section=gcov_info -fprofile-update=single`,
-  profile written to `sdmc:/3ds/vckit/ws-pgo-profile.bin` (its own name) when a game stops. Then 0.1.7 uses it
-  (`-fprofile-use -fprofile-partial-training`, LTO off: LTO + PGO crashes GCC 16.1).
-- Benchmark spot: Y while paused saves `bench.state` in the game's folder. At game start, if it exists: load it,
-  run ~300 drawn + ~300 hidden frames with no input and sound muted, log ms per frame, then unload and load the
-  game fresh before her save is read.
-- Later: lazy flags in the V30 core (big rewrite).
+**Profile recording (PGO), the same way as the GB runner.** `build.sh` has `CORE_PGO=off|record|use`;
+0.1.6 is `record` (the default for now). The core is compiled with `-fprofile-generate
+-fprofile-info-section=gcov_info -fprofile-update=single`, so it counts how often every branch and loop runs,
+and the runner links GCC's profile runtime (`Makefile`, `LDFLAGS += -fprofile-generate`). The 3DS has no
+normal profile files, so `pgo_write()` in `main.c` uses GCC's method for freestanding devices: the linker
+collects one pointer per source file in section `gcov_info` (14 files in the core), `__gcov_info_to_gcda()`
+turns each into a `.gcda` stream, and all of them go into one file, `sdmc:/3ds/vckit/ws-pgo-profile.bin`.
+The counts keep adding up for the whole run, so the file is rewritten every time a game stops (quit, change
+game with X, or closed from HOME) and always holds everything played so far. A record build runs slower than
+normal because of the counting, so its speed and benchmark numbers aren't comparable with other builds.
+For 0.1.7 the file goes into `wsrunner/pgo/`, and `CORE_PGO=use` unpacks it with `gcov-tool merge-stream`
+and builds with `-fprofile-use -fprofile-partial-training`. LTO is turned off for `use` because LTO + PGO
+crashes devkitARM's GCC 16.1 (we hit that with the GB runner).
+
+**Benchmark spot.** Normal play can't compare builds fairly, because every run covers different scenes. Now:
+- Y while paused saves the exact moment (a save state, the core's `retro_serialize`) as `bench.state` in the
+  game's settings folder (`sdmc:/3ds/vckit/<title ID>/<game>/`). It shows "Benchmark spot saved" for 3 s.
+- From then on, whenever that game starts, the runner first loads the state and runs 600 frames from it with
+  no buttons pressed and the sound thrown away (`bench_on` in `audio_batch`). Every other frame is hidden
+  and the rest are drawn, close to the mix in real play (43-47 of 75 frames drawn). It uses alternating
+  frames, not 300 hidden in a row, because the core forces a drawn frame after 30 skipped ones
+  (`FRAMESKIP_MAX`). Only the emulator's own time (`retro_run`) is measured. The screen updates every 60
+  frames, and that drawing isn't timed. B skips it.
+- Results: average and worst ms for a drawn and a hidden frame, plus an estimate per screen refresh
+  (drawn + 0.26 x hidden, against the 16.7 ms a refresh lasts). They go into the game's log and are added as
+  one line, with the version and the build kind, to `bench-results.txt` next to the state. The screen shows
+  them until A is pressed.
+- Then the game is unloaded and loaded fresh, and only then is her save read. The state (which also
+  holds save memory) never reaches her save file.
+- To stop the benchmark, delete `bench.state` (FTP), or press Y somewhere else to replace it.
+
+Plan: she saves a spot in a busy part of Kerorican and Klonoa (one each), plays a few minutes of each so the
+profile covers real gameplay, quits with START + SELECT, and sends `ws-pgo-profile.bin`. 0.1.7 = PGO use,
+compared with 0.1.6 and later builds on `bench-results.txt`. Later: lazy flags in the V30 core (big rewrite).
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

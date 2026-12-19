@@ -237,6 +237,60 @@ static void measure_second(int frames)
 }
 static unsigned long long prof_clock(void) { return svcGetSystemTick(); }
 
+#ifdef CORE_PGO_RECORD
+/* 0.1.6 record build (build.sh CORE_PGO=record), the same way as the GB runner
+ * (runner/source/main.c pgo_write): the core is compiled with -fprofile-generate
+ * -fprofile-info-section=gcov_info, so it counts how often every branch and loop
+ * runs. The 3DS has no normal profile files, so GCC's way for devices like this
+ * is used (GCC manual, "Profiling and Test Coverage in Freestanding
+ * Environments"): the linker gathers one pointer per source file in section
+ * gcov_info, __gcov_info_to_gcda() turns each into a .gcda stream, and they all
+ * go into one file, sdmc:/3ds/vckit/ws-pgo-profile.bin. The counts keep adding
+ * up over the whole run, so the file is rewritten each time a game stops and
+ * always holds everything played so far. On PC, gcov-tool merge-stream unpacks
+ * it into the .gcda files the CORE_PGO=use build reads. */
+#include <gcov.h>
+#define PGO_PATH "sdmc:/3ds/vckit/ws-pgo-profile.bin"
+extern const struct gcov_info *const __start_gcov_info[];
+extern const struct gcov_info *const __stop_gcov_info[];
+static void pgo_dump_fn(const void *d, unsigned n, void *arg) { fwrite(d, 1, n, (FILE*)arg); }
+static void pgo_name_fn(const char *f, void *arg) { __gcov_filename_to_gcfn(f, pgo_dump_fn, arg); }
+static void *pgo_alloc_fn(unsigned n, void *arg) { (void)arg; return malloc(n); }
+static void pgo_write(void)
+{
+   const struct gcov_info *const *info = __start_gcov_info;
+   const struct gcov_info *const *end  = __stop_gcov_info;
+   int files = 0;
+   long bytes;
+   FILE *f = fopen(PGO_PATH, "wb");
+   if (!f)
+   {
+      dlog("pgo: could not create %s", PGO_PATH);
+      return;
+   }
+   __asm__("" : "+r"(info)); /* the compiler must not assume start == end */
+   for (; info != end; info++, files++)
+      __gcov_info_to_gcda(*info, pgo_name_fn, pgo_dump_fn, pgo_alloc_fn, f);
+   bytes = ftell(f);
+   fclose(f);
+   dlog("pgo: profile of %d source files saved: %s (%ld bytes)", files, PGO_PATH, bytes);
+}
+#endif
+
+/* How the core was built, for the log and bench-results.txt */
+static const char *build_kind(void)
+{
+#if defined(CORE_PGO_RECORD)
+   return "-" CORE_OPT ", PGO record build (counting: slower than normal)";
+#elif defined(CORE_PGO_USE)
+   return "-" CORE_OPT ", PGO use (built from a recorded profile)";
+#elif defined(CORE_LTO)
+   return "-" CORE_OPT " + link-time optimisation";
+#else
+   return "-" CORE_OPT;
+#endif
+}
+
 /* ---------- Sound ---------- */
 /* Each screen refresh's sound (1 or 2 emulator frames) goes into one DSP
  * buffer, played at the core's own rate (the game runs at true speed). A small
@@ -808,9 +862,13 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
    game_sub.bottom = 1.0f - game_h / 256.0f;
 }
 
+static bool bench_on; /* benchmark running: sound thrown away */
 static size_t audio_batch(const int16_t *data, size_t frames)
 {
-   size_t room = AUDIO_MAX - staged;
+   size_t room;
+   if (bench_on)
+      return frames;
+   room = AUDIO_MAX - staged;
    if (frames > room)
       frames = room;
    memcpy(staging + staged * 2, data, frames * 4);
@@ -1140,7 +1198,9 @@ static void diag_frame(u64 t_start, u64 t_core, u64 t_end)
 static C2D_TextBuf static_buf;
 static C2D_Text txt_top_hint, txt_top_hint2, txt_bot_hint, txt_bot_hint2;
 static C2D_Text txt_paused, txt_paused2, txt_paused3, txt_paused5;
-static C2D_Text txt_logpath, txt_change;
+static C2D_Text txt_logpath, txt_change, txt_bench_hint;
+static C2D_Text txt_bench_saved; /* "Benchmark spot saved", 3 s on the top screen */
+static u64 bench_saved_at;
 
 static void text_once(C2D_Text *t, const char *s)
 {
@@ -1343,6 +1403,11 @@ static void draw_frame(bool paused)
       C2D_DrawRectSolid(0, SCR_H - 26, 0.55f, TOP_W, 26, C2D_Color32(0, 0, 0, 190));
       draw_centered(&txt_filter[filter_mode], TOP_W / 2.0f, SCR_H - 22, 0.5f, white);
    }
+   if (bench_saved_at && osGetTime() - bench_saved_at < 3000)
+   {
+      C2D_DrawRectSolid(0, SCR_H - 78, 0.55f, TOP_W, 26, C2D_Color32(0, 0, 0, 190));
+      draw_centered(&txt_bench_saved, TOP_W / 2.0f, SCR_H - 74, 0.5f, white);
+   }
 
    C2D_TargetClear(bot_target, C2D_Color32(0, 0, 0, 255));
    C2D_SceneBegin(bot_target);
@@ -1358,6 +1423,7 @@ static void draw_frame(bool paused)
       draw_centered(&txt_logpath, BOT_W / 2.0f, 212, 0.35f, dim);
       if (game_count > 1)
          draw_centered(&txt_change, BOT_W / 2.0f, 190, 0.45f, dim);
+      draw_centered(&txt_bench_hint, BOT_W / 2.0f, 104, 0.45f, dim);
    }
    else
    {
@@ -1732,6 +1798,167 @@ static void audio_reset(void)
 }
 
 
+/* ---------- Benchmark spot (0.1.6) ---------- */
+/* Y while paused saves the game's exact moment (a save state, the core's
+ * retro_serialize) as bench.state in the game's settings folder. When that
+ * game starts later, the runner first replays the same stretch from there:
+ * 600 frames with no buttons pressed and the sound thrown away, every other
+ * frame hidden, the rest drawn (about the mix gameplay has: 43-47 of 75
+ * frames drawn). Only the emulator's own time per frame (retro_run) is
+ * measured, so every build can be compared on exactly the same work, which
+ * normal play can't give. Afterwards the game is unloaded and loaded fresh,
+ * and only then is her own save read: the benchmark never touches it.
+ * Results go in the log and are added to bench-results.txt next to the state.
+ * B while it runs skips it; deleting bench.state turns it off. */
+#define BENCH_FRAMES 600
+
+static void bench_path(char *p, size_t n, const char *file)
+{
+   snprintf(p, n, "%s/%s", game_dir, file);
+}
+
+static void bench_save(void)
+{
+   char p[340], line[200];
+   size_t n = retro_serialize_size();
+   void *buf = n ? malloc(n) : NULL;
+   bool ok = buf && retro_serialize(buf, n);
+   bench_path(p, sizeof(p), "bench.state");
+   if (ok)
+      ok = write_file(p, buf, n);
+   free(buf);
+   dlog("benchmark spot: %s (%u bytes): %s", p, (unsigned)n, ok ? "saved" : "FAILED");
+   snprintf(line, sizeof(line), ok ? "Benchmark spot saved: it runs each time this game starts"
+                                   : "Couldn't save the benchmark spot");
+   {
+      static C2D_TextBuf buf;
+      if (!buf)
+         buf = C2D_TextBufNew(128);
+      C2D_TextBufClear(buf);
+      C2D_TextParse(&txt_bench_saved, buf, line);
+   }
+   C2D_TextOptimize(&txt_bench_saved);
+   bench_saved_at = osGetTime();
+}
+
+/* One screen while the benchmark runs (not timed) */
+static void bench_screen(const char *a, const char *b, const char *c)
+{
+   C2D_TextBuf buf = C2D_TextBufNew(512);
+   C2D_Text ta, tb, tc;
+   C2D_TextParse(&ta, buf, a);
+   C2D_TextParse(&tb, buf, b);
+   C2D_TextParse(&tc, buf, c);
+   C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+   C2D_TargetClear(top_target, C2D_Color32(0, 0, 0, 255));
+   C2D_SceneBegin(top_target);
+   draw_centered(&ta, TOP_W / 2.0f, 80, 0.6f, C2D_Color32(240, 240, 240, 255));
+   draw_centered(&tb, TOP_W / 2.0f, 110, 0.5f, C2D_Color32(240, 240, 240, 255));
+   draw_centered(&tc, TOP_W / 2.0f, 140, 0.45f, C2D_Color32(140, 145, 155, 255));
+   C2D_TargetClear(bot_target, C2D_Color32(0, 0, 0, 255));
+   C3D_FrameEnd(0);
+   C2D_TextBufDelete(buf);
+}
+
+/* Runs the benchmark if this game has a bench.state. The game is loaded
+ * (gi) when called; it is loaded fresh again before returning. false: the
+ * fresh load failed. */
+static bool bench_run(struct retro_game_info *gi)
+{
+   char p[340], line[300], line2[200];
+   size_t n;
+   void *st;
+   u64 sum[2] = { 0, 0 }, max[2] = { 0, 0 };
+   int count[2] = { 0, 0 }, i;
+   bool skipped = false;
+   float avg[2], mx[2], per_refresh;
+
+   bench_path(p, sizeof(p), "bench.state");
+   if (!(st = read_whole(p, &n)))
+      return true;
+   dlog("benchmark: %s found (%u bytes)", p, (unsigned)n);
+   if (!retro_unserialize(st, n))
+   {
+      dlog("benchmark: the core couldn't load it (made by another version?); skipped");
+      free(st);
+      return true;
+   }
+   bench_on = true;
+   pad_mask = 0;
+   for (i = 0; i < BENCH_FRAMES && aptMainLoop(); i++)
+   {
+      int hidden = !(i & 1);
+      u64 t0, dt;
+      if (i % 60 == 0)
+      {
+         snprintf(line, sizeof(line), "%d of %d frames", i, BENCH_FRAMES);
+         bench_screen("Benchmark running (no sound)", line, "B: skip it");
+         hidScanInput();
+         if (hidKeysHeld() & KEY_B)
+         {
+            skipped = true;
+            break;
+         }
+      }
+      if (buf_status_cb)
+         buf_status_cb(true, 50, hidden);
+      t0 = svcGetSystemTick();
+      retro_run();
+      dt = svcGetSystemTick() - t0;
+      sum[hidden] += dt;
+      count[hidden]++;
+      if (dt > max[hidden])
+         max[hidden] = dt;
+   }
+   bench_on = false;
+   free(st);
+   staged = 0;
+
+   if (skipped || !count[0] || !count[1])
+      dlog("benchmark: skipped (B) after %d frames", i);
+   else
+   {
+      for (i = 0; i < 2; i++)
+      {
+         avg[i] = sum[i] / TICKS_PER_MS / count[i];
+         mx[i]  = max[i] / TICKS_PER_MS;
+      }
+      /* each screen refresh owes 1.26 WonderSwan frames: one drawn, the rest hidden */
+      per_refresh = avg[0] + (core_fps / SCREEN_HZ - 1.0f) * avg[1];
+      snprintf(line, sizeof(line), "drawn %.2f ms (max %.2f), hidden %.2f ms (max %.2f); "
+            "per refresh about %.2f of %.2f ms", avg[0], mx[0], avg[1], mx[1], per_refresh, 1000.0f / SCREEN_HZ);
+      dlog("benchmark (%d drawn + %d hidden frames, emulator only): %s", count[0], count[1], line);
+      {
+         FILE *f;
+         time_t now = time(NULL);
+         struct tm *tm = gmtime(&now);
+         bench_path(p, sizeof(p), "bench-results.txt");
+         if ((f = fopen(p, "a")))
+         {
+            fprintf(f, "%04d-%02d-%02d %02d:%02d  %s  %s  %s\n", tm->tm_year + 1900, tm->tm_mon + 1,
+                  tm->tm_mday, tm->tm_hour, tm->tm_min, VCKIT_VERSION, build_kind(), line);
+            fclose(f);
+         }
+      }
+      snprintf(line, sizeof(line), "Drawn frame %.2f ms, hidden frame %.2f ms", avg[0], avg[1]);
+      snprintf(line2, sizeof(line2), "Per refresh about %.2f of %.2f ms. A: play", per_refresh, 1000.0f / SCREEN_HZ);
+      while (aptMainLoop())
+      {
+         bench_screen("Benchmark done (saved in bench-results.txt)", line, line2);
+         hidScanInput();
+         if (hidKeysDown() & (KEY_A | KEY_B))
+            break;
+      }
+   }
+
+   /* Fresh start, so nothing from the benchmark (state, save memory) is kept */
+   retro_unload_game();
+   if (!retro_load_game(gi))
+      return false;
+   dlog("benchmark: game loaded fresh");
+   return true;
+}
+
 /* Loads the picked game. false: it failed (the message is shown). */
 static bool game_start(void **rom_out, size_t *rom_len_out)
 {
@@ -1775,20 +2002,20 @@ static bool game_start(void **rom_out, size_t *rom_len_out)
       fail("The emulator couldn't start this game");
       return false;
    }
+   if (!bench_run(&gi))
+   {
+      free(rom);
+      fail("The emulator couldn't start this game again after the benchmark");
+      return false;
+   }
    mode_texts();
    {
       struct retro_system_info si;
       struct retro_system_av_info av;
       retro_get_system_info(&si);
       retro_get_system_av_info(&av);
-      dlog("core: %s %s, rom %u bytes, built with -%s%s", si.library_name, si.library_version,
-            (unsigned)rom_len, CORE_OPT,
-#ifdef CORE_LTO
-            " + link-time optimisation"
-#else
-            ""
-#endif
-            );
+      dlog("core: %s %s, rom %u bytes, built with %s", si.library_name, si.library_version,
+            (unsigned)rom_len, build_kind());
       dlog("core picture %ux%u at %.4f fps, sound %.0f Hz; frame skip for hidden frames: %s",
             av.geometry.base_width, av.geometry.base_height, av.timing.fps, av.timing.sample_rate,
             buf_status_cb ? "on" : "OFF (the core didn't ask)");
@@ -1837,6 +2064,9 @@ static void game_stop(void *rom)
    retro_unload_game();
    audio_reset();
    dlog("game closed");
+#ifdef CORE_PGO_RECORD
+   pgo_write();
+#endif
    log_close();
    free(rom);
 }
@@ -1869,6 +2099,7 @@ int main(void)
    text_once(&txt_paused3,   "START + SELECT: save and quit");
    text_once(&txt_paused5,   "L / R: picture filter.  SELECT in game: turn screen");
    text_once(&txt_change,    "X: save and change game");
+   text_once(&txt_bench_hint, "Y: save this spot as the benchmark");
    {
       int i;
       char line[80];
@@ -1991,6 +2222,8 @@ int main(void)
          }
          if (paused && !hdr_color && (down & (KEY_A | KEY_B)))
             palette_step(down & KEY_A ? 1 : -1);
+         if (paused && (down & KEY_Y))
+            bench_save();
          if (paused && (held & KEY_START) && (held & KEY_SELECT))
          {
             quit_requested = true;

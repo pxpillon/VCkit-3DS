@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.1.5}"
+VERSION="${VERSION:-0.1.6}"
 # Optimisation level for the core. Its Makefile uses -O2 (plus -funroll-loops);
 # the GB runner's Gambatte ran best with -O3.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -13,6 +13,16 @@ CORE_OPT="${CORE_OPT:-O3}"
 # memory and I/O functions in other files for every access; LTO lets GCC
 # inline them across files.
 CORE_LTO="${CORE_LTO:-1}"
+# 0.1.6: profile-guided optimisation for the core, like the GB runner. off | record | use.
+#  record: the core counts every branch and loop while played and the runner
+#          saves the counts to sdmc:/3ds/vckit/ws-pgo-profile.bin when a game stops
+#          (see main.c pgo_write)
+#  use:    unpack wsrunner/pgo/ws-pgo-profile.bin (gcov-tool merge-stream) and let
+#          GCC lay out and inline the core for the paths actually played
+CORE_PGO="${CORE_PGO:-record}"
+# devkitARM's GCC 16.1 crashes with LTO + -fprofile-use (found with the GB runner),
+# so a "use" build is without LTO
+[ "$CORE_PGO" = use ] && [ "${ALLOW_LTO_PGO:-0}" != 1 ] && CORE_LTO=0
 IFS=. read -r MAJ MIN MIC <<< "$VERSION"
 WS_REV=4b01295838ea89e3f1355bbe4cb5cf98aa6108cd   # libretro/beetle-wswan-libretro, 2026-07-31
 WORK="${WORK:-$HERE/work}"
@@ -37,15 +47,31 @@ if [ "$CORE_LTO" = 1 ]; then
   grep -q -- "-mword-relocations -flto" "$WORK/ws/Makefile"
   grep -q "arm-none-eabi-gcc-ar" "$WORK/ws/Makefile"
 fi
-docker run --rm -v "$WORK/ws":/src -w /src devkitpro/devkitarm:latest \
-  sh -c "make platform=ctr clean >/dev/null; make platform=ctr GIT_VERSION=' ${WS_REV:0:7}' -j$(nproc)"
+PGO_FLAGS=""
+case "$CORE_PGO" in
+  off) ;;
+  record) PGO_FLAGS="-fprofile-generate -fprofile-info-section=gcov_info -fprofile-update=single" ;;
+  # a function changed since the recording just gets no profile (GCC warns)
+  use) PGO_FLAGS="${PGO_USE_FLAGS:--fprofile-use -fprofile-partial-training -Wno-missing-profile -Wno-error=coverage-mismatch}"
+       [ -f "$HERE/pgo/ws-pgo-profile.bin" ] || { echo "no wsrunner/pgo/ws-pgo-profile.bin"; exit 1; } ;;
+  *) echo "CORE_PGO must be off, record or use"; exit 1 ;;
+esac
+if [ -n "$PGO_FLAGS" ]; then
+  sed -i "s|^   FLAGS += -mword-relocations\(.*\)$|   FLAGS += -mword-relocations\1 $PGO_FLAGS|" "$WORK/ws/Makefile"
+  grep -q -- "$PGO_FLAGS" "$WORK/ws/Makefile"
+fi
+mkdir -p "$HERE/pgo"
+docker run --rm -v "$WORK/ws":/src -v "$HERE/pgo":/pgo:ro -w /src devkitpro/devkitarm:latest \
+  sh -c "make platform=ctr clean >/dev/null; find . -name '*.gcda' -delete;
+         if [ $CORE_PGO = use ]; then cp /pgo/ws-pgo-profile.bin /tmp/p.bin && /opt/devkitpro/devkitARM/bin/arm-none-eabi-gcov-tool merge-stream /tmp/p.bin; fi &&
+         make platform=ctr GIT_VERSION=' ${WS_REV:0:7}' -j$(nproc)"
 cp "$WORK/ws/mednafen_wswan_libretro_ctr.a" "$HERE/core/"
 rm -rf "$HERE/core/libretro-common"
 cp -r "$WORK/ws/libretro-common" "$HERE/core/"
 
 # 2. The runner
 docker run --rm -v "$HERE/..":/src devkitpro/devkitarm:latest \
-  sh -c "cd /src/wsrunner && make clean >/dev/null && make CORE_OPT=$CORE_OPT CORE_LTO=$CORE_LTO VCKIT_VERSION=$VERSION"
+  sh -c "cd /src/wsrunner && make clean >/dev/null && make CORE_OPT=$CORE_OPT CORE_LTO=$CORE_LTO CORE_PGO=$CORE_PGO VCKIT_VERSION=$VERSION PGO_USE_FLAGS='$PGO_FLAGS'"
 
 # 3. The CIA (icon and banner: the GB runner's for now)
 A="$HERE/../runner/assets"

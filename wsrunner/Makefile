@@ -6,10 +6,21 @@ CORE_OPT ?= O2
 CORE_LTO ?= 0
 CFLAGS  := -O2 -Wall $(ARCH) -ffunction-sections -fdata-sections -D__3DS__ \
            -I$(DEVKITPRO)/libctru/include -I../runner/source -DCORE_OPT='"$(CORE_OPT)"' \
-           -DVCKIT_VERSION='"$(VCKIT_VERSION)"' $(if $(filter 1,$(CORE_LTO)),-DCORE_LTO=1)
+           -DVCKIT_VERSION='"$(VCKIT_VERSION)"' $(if $(filter 1,$(CORE_LTO)),-DCORE_LTO=1) \
+           $(if $(filter record,$(CORE_PGO)),-DCORE_PGO_RECORD=1) $(if $(filter use,$(CORE_PGO)),-DCORE_PGO_USE=1)
 LDFLAGS := -specs=3dsx.specs $(ARCH) -Wl,--gc-sections -L$(DEVKITPRO)/libctru/lib
 # The core compiled with -flto (build.sh CORE_LTO=1): optimised at link time
 # with the core's own flags (its Makefile, platform ctr)
+# 0.1.6: profile-guided optimisation (build.sh CORE_PGO): record links GCC's
+# profile runtime (libgcov) for the counting core; use passes the same flags
+# the core was compiled with
+CORE_PGO ?= off
+ifeq ($(CORE_PGO),record)
+LDFLAGS += -fprofile-generate
+endif
+ifeq ($(CORE_PGO),use)
+LDFLAGS += $(PGO_USE_FLAGS)
+endif
 ifeq ($(CORE_LTO),1)
 LDFLAGS += -flto=auto -$(CORE_OPT) -mword-relocations -fomit-frame-pointer -fstrict-aliasing -ffast-math
 endif

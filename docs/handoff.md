@@ -2,8 +2,8 @@
 
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
-Branch: `claude/dreamy-ritchie-nji41j` (has all of `claude/vigilant-dijkstra-keo4j9` plus SGB). App 0.7.3+14, VCkit Link 0.2.2,
-GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.5 (`wsrunner/`).
+Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6). App 0.7.3+14, VCkit Link 0.2.2,
+GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.6 (`wsrunner/`).
 
 ## Who and how
 
@@ -41,8 +41,10 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   cost 8 ms for only ~5,400 V30 instructions (unexplained). 0.1.4: drawing changes ~neutral; the V30 CPU is
   ~8 ms a frame. 0.1.5: V30 interpreter overhead cut (DoOP inlined, inline interrupt check / reads / RAM
   writes), -25% instructions on PC. 0.1.5 logs: Kerorican 43.7, Klonoa 46.6 new pictures/s (best yet, still ~2 ms short).
-  **Next = 0.1.6: PGO record build + Y-to-save benchmark spot** (plan in how-it-works.md section 9 "Planned next");
-  then 0.1.7 PGO use build, compared on the benchmark. Later: lazy flags. Idea: give the GB runner the same per-game logs.
+  **0.1.6 built (waiting for her test): PGO record build + Y-to-save benchmark spot** (how-it-works.md section 9
+  "0.1.6"). She saves a spot in Kerorican and in Klonoa, plays a few minutes of each, quits, and sends
+  `sdmc:/3ds/vckit/ws-pgo-profile.bin`, the logs and each game's `bench-results.txt`. Next: put the profile in
+  `wsrunner/pgo/` and build 0.1.7 with `CORE_PGO=use` (set that as build.sh's default), then compare on the benchmark. Later: lazy flags. Idea: give the GB runner the same per-game logs.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

@@ -1825,7 +1825,7 @@ static void audio_reset(void)
  * and only then is her own save read: the benchmark never touches it.
  * Results go in the log and are added to bench-results.txt next to the state.
  * B while it runs skips it; deleting bench.state turns it off. */
-#define BENCH_FRAMES 600
+#define BENCH_FRAMES 600   /* per pass; 0.1.13: two passes */
 
 static void bench_path(char *p, size_t n, const char *file)
 {
@@ -1898,9 +1898,20 @@ static bool bench_run(struct retro_game_info *gi)
     * Those frames are left out of the main averages too. */
    u64 cpu_t[2] = { 0, 0 }, cpu_frame_t[2] = { 0, 0 };
    int cpu_n[2] = { 0, 0 };
+   /* 0.1.13: two passes from the same moment, the second with drawn and
+    * hidden frames swapped. A game with a 2-frame rhythm (heavy work every
+    * other frame, like Kerorican) put all its heavy frames on the drawn side
+    * of a single pass; averaged over both passes, drawn - hidden is the real
+    * cost of drawing. Per pass: time and V30 instructions per frame. */
+   u64 psum[2][2], pinsn[2][2];
+   int pn[2][2], tn[2][2];
    u64 hw[4][2][3];       /* hardware counters: [pair][drawn / hidden][event 0, event 1, cycles] */
    int hw_frames[4][2];
    unsigned lines_bg, lines_fg, lines_spr, spr_visits;
+   memset(psum, 0, sizeof(psum));
+   memset(pinsn, 0, sizeof(pinsn));
+   memset(pn, 0, sizeof(pn));
+   memset(tn, 0, sizeof(tn));
    memset(hw, 0, sizeof(hw));
    memset(hw_frames, 0, sizeof(hw_frames));
    memset(vckit_lay_ticks, 0, sizeof(vckit_lay_ticks));
@@ -1918,18 +1929,25 @@ static bool bench_run(struct retro_game_info *gi)
    }
    bench_on = true;
    pad_mask = 0;
-   for (i = 0; i < BENCH_FRAMES && aptMainLoop(); i++)
+   for (i = 0; i < 2 * BENCH_FRAMES && aptMainLoop(); i++)
    {
-      int hidden = !(i & 1);
-      int sampled = !hidden && ((i >> 1) & 3) == 0;
-      int cpu_sampled = ((i >> 1) & 3) == 2;
+      int j = i % BENCH_FRAMES, pass = i / BENCH_FRAMES;
+      int hidden = pass ? (j & 1) : !(j & 1);
+      int sampled = !hidden && ((j >> 1) & 3) == 0;
+      int cpu_sampled = ((j >> 1) & 3) == 2;
       u64 c0 = vckit_cpu_ticks[0];
-      int pair = i / (BENCH_FRAMES / 4);
-      unsigned tiles0 = vckit_cnt_tile_decode;
+      int pair = i / (2 * BENCH_FRAMES / 4);
+      unsigned tiles0 = vckit_cnt_tile_decode, insn0 = vckit_cnt_insn;
       u64 t0, dt, pv0[3], pv1[3];
+      if (pass && !j && !retro_unserialize(st, n))
+      {
+         dlog("benchmark: couldn't load the state again for pass 2");
+         skipped = true;
+         break;
+      }
       if (i % 60 == 0)
       {
-         snprintf(line, sizeof(line), "%d of %d frames", i, BENCH_FRAMES);
+         snprintf(line, sizeof(line), "%d of %d frames", i, 2 * BENCH_FRAMES);
          bench_screen("Benchmark running (no sound)", line, "B: skip it");
          hidScanInput();
          if (hidKeysHeld() & KEY_B)
@@ -1938,7 +1956,7 @@ static bool bench_run(struct retro_game_info *gi)
             break;
          }
       }
-      if (perf_ok && i % (BENCH_FRAMES / 4) == 0)
+      if (perf_ok && i % (2 * BENCH_FRAMES / 4) == 0)
          perf_set_pair(pair); /* each quarter of the run measures another pair of events */
       if (buf_status_cb)
          buf_status_cb(true, 50, hidden);
@@ -1961,6 +1979,13 @@ static bool bench_run(struct retro_game_info *gi)
       vckit_lay_on = 0;
       vckit_cpu_on = 0;
       tiles[hidden] += vckit_cnt_tile_decode - tiles0;
+      pinsn[pass][hidden] += vckit_cnt_insn - insn0;
+      tn[pass][hidden]++;
+      if (!sampled && !cpu_sampled)
+      {
+         psum[pass][hidden] += dt;
+         pn[pass][hidden]++;
+      }
       if (cpu_sampled)
       {
          cpu_t[hidden] += vckit_cpu_ticks[0] - c0;
@@ -2000,7 +2025,13 @@ static bool bench_run(struct retro_game_info *gi)
       per_refresh = avg[0] + (core_fps / SCREEN_HZ - 1.0f) * avg[1];
       snprintf(line, sizeof(line), "drawn %.2f ms (max %.2f), hidden %.2f ms (max %.2f); "
             "per refresh about %.2f of %.2f ms", avg[0], mx[0], avg[1], mx[1], per_refresh, 1000.0f / SCREEN_HZ);
-      dlog("benchmark (%d drawn + %d hidden frames, emulator only): %s", count[0], count[1], line);
+      dlog("benchmark (2 passes, %d drawn + %d hidden frames, emulator only): %s", count[0], count[1], line);
+      for (i = 0; i < 2; i++)
+         if (pn[i][0] && pn[i][1])
+            dlog("benchmark pass %d (%s): drawn %.2f ms, hidden %.2f ms; V30 instructions per frame: drawn %.0f, hidden %.0f",
+                  i + 1, i ? "drawn frames on the even frames" : "drawn frames on the odd frames",
+                  psum[i][0] / TICKS_PER_MS / pn[i][0], psum[i][1] / TICKS_PER_MS / pn[i][1],
+                  (double)pinsn[i][0] / tn[i][0], (double)pinsn[i][1] / tn[i][1]);
       /* 0.1.9: where a drawn frame's extra time goes */
       if (samp_count)
       {
@@ -2047,7 +2078,7 @@ static bool bench_run(struct retro_game_info *gi)
          bench_path(p, sizeof(p), "bench-results.txt");
          if ((f = fopen(p, "a")))
          {
-            fprintf(f, "%04d-%02d-%02d %02d:%02d  %s  %s  %s\n", tm->tm_year + 1900, tm->tm_mon + 1,
+            fprintf(f, "%04d-%02d-%02d %02d:%02d  %s  %s  2 passes: %s\n", tm->tm_year + 1900, tm->tm_mon + 1,
                   tm->tm_mday, tm->tm_hour, tm->tm_min, VCKIT_VERSION, build_kind(), line);
             fclose(f);
          }

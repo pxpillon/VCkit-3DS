@@ -1270,6 +1270,19 @@ an assembly V30 core), and the cache work (catch-up, -Os, the second-core plan) 
 this game. To be confirmed by the next build (two benchmark passes with opposite order, V30 instructions counted
 per frame).
 
+### 0.1.13: two-pass benchmark (built, waiting for Roxy's test)
+
+- Drawing code back to the core's normal level (`GFX_OPT` empty).
+- The benchmark runs two passes of 600 frames from the same `bench.state`. Pass 1 draws the odd frames, pass 2
+  (the state loaded again) the even ones. The main numbers average both passes, so a game's own 2-frame rhythm
+  cancels out, and drawn - hidden is the real cost of drawing. That holds for every game from now on, not only
+  Kerorican.
+- Per pass, the log gives drawn / hidden ms and **V30 instructions per frame** (zz-measure's `vckit_cnt_insn`).
+  If Kerorican's drawn frames run far more V30 instructions in pass 1 and fewer in pass 2, the 2-frame rhythm
+  explanation is confirmed.
+- `bench-results.txt` lines now say "2 passes:". Older single-pass lines for Kerorican are biased (drawn = the
+  heavy half of the cycle); "per refresh" isn't comparable across that change.
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

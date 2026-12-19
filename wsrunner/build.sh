@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.1.12}"
+VERSION="${VERSION:-0.1.13}"
 # Optimisation level for the core. Its Makefile uses -O2 (plus -funroll-loops);
 # the GB runner's Gambatte ran best with -O3.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -18,7 +18,8 @@ CORE_LTO="${CORE_LTO:-1}"
 # emulator out of the old 3DS's 16 KB instruction cache (Kerorican's V30 ran ~9 ms
 # slower in drawn frames). Os makes the renderer's code smaller so both fit better.
 # Empty = the same level as the rest of the core.
-GFX_OPT="${GFX_OPT-Os}"
+# 0.1.12 tried Os: no change to the V30 slowdown, Klonoa's drawing much slower. Off since 0.1.13.
+GFX_OPT="${GFX_OPT-}"
 # 0.1.6: profile-guided optimisation for the core, like the GB runner. off | record | use.
 #  record: the core counts every branch and loop while played and the runner
 #          saves the counts to sdmc:/3ds/vckit/ws-pgo-profile.bin when a game stops

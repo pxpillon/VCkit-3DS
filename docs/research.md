@@ -209,3 +209,34 @@ What that means for a design:
   copy of the video state and RAM and replays the log line by line while drawing, so each line is exact. Core 0 never
   waits. If core 1 falls behind, a frame isn't drawn, but the game doesn't slow down.
 - Budget: Kerorican's drawing is ~6 ms a frame; at a 30-45% cap, core 1 can draw roughly 50-75 frames a second at best.
+
+## 75 Hz WonderSwan on the 60 Hz 3DS screen (judder), researched 2026-12-19
+
+The WonderSwan runs at ~75.47 Hz and the 3DS top screen at 59.83 Hz, so at full speed 4 frames have to fit into
+~3.2 refreshes: some frames are never shown and motion judders. Options:
+
+1. **Run the top LCD at ~75 Hz.** The display controller (PDC0, GSP registers `0x400400`+) sets the timing.
+   fastboot3DS (derrekr, `source/arm11/hardware/gfx.c`, `setupDislayController`) programs the top screen with
+   horizontal total **450** (reg 0x00; active pixels 209-449 = 240) and vertical total **413** (reg 0x24; 400
+   active lines). Refresh = pixel clock / (450 x 413), so the pixel clock is ~11.12 MHz.
+   exsilium/3ds-d2 issue #84 (closed Nov 2026) changed the vertical total to 494 with `GSPGPU_WriteHWRegs` and got a
+   measured 50.01 Hz top screen on a New 3DS. That's the only retiming example found, and it only went slower.
+   Nothing found has tried a rate above 60 Hz, or tried an old 3DS.
+   For 75.47 Hz: vertical total can't drop below the 400 active lines (it would need ~327), so the line must get
+   shorter: horizontal total ~357 instead of 450 (blanking 117 clocks instead of 210, sync/porch registers moved
+   to match). Whether the panel accepts a ~26% faster line rate is unknown. Out-of-spec timing on an LCD usually
+   gives a garbled or blank picture, not damage, but that can't be promised. A test would need an automatic
+   switch back (like a PC monitor mode change) and a measured refresh rate (VBlank count per second).
+   Azahar ignores this register, so it can only be tested on hardware.
+2. **Frame blending at 60 Hz:** mix the two WonderSwan frames that fall into each refresh. The 3DS GPU can mix
+   two textures almost for free, but the core must draw every frame. Looks smoother, with some ghosting.
+3. **Leave it:** what most emulators do on a mismatched screen (there's no WonderSwan-specific fix found in
+   Mednafen/ares docs; the MinUI WonderSwan audio-stutter report blames 75 Hz but is only an anecdote).
+
+Speed: options 1 and 2 both need every frame drawn. At 75 Hz the budget is 13.25 ms per frame. 0.2.1 drawn
+frames: Kerorican 14.65 ms on average (needs ~10% faster; its heavy frames ~19 ms), Klonoa 13.53 ms (~2% faster).
+So the screen test can be done now, but smooth 75 Hz for Kerorican also needs more speed (drawing code, or the
+second core).
+
+Sources: github.com/exsilium/3ds-d2/issues/84; github.com/derrekr/fastboot3DS (gfx.c). 3dbrew.org (GPU external
+registers) wasn't reachable from the build session.

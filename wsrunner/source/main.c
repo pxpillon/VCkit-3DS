@@ -1902,11 +1902,16 @@ static void run_frames(void)
       elapsed = 4;
    frames_due += elapsed * (core_fps / SCREEN_HZ);
    n = (int)frames_due;
-   if (n > 4)
+   /* 0.2.5: at most 2 frames per refresh (one of them not drawn). Before, up to
+    * 4: in Kerorican's screen transitions (game CPU busy 4x more than in play)
+    * that kept the game's speed but showed ~14 pictures a second in jumps.
+    * Now the frames it can't catch up are dropped: the game slows down a
+    * little there, the picture keeps moving. */
+   if (n > 2)
    {
       behind_count++;
-      frames_due = 4.0;
-      n = 4;
+      frames_due = 2.0;
+      n = 2;
    }
    frames_due -= n;
    for (i = 0; i < n; i++)
@@ -2516,6 +2521,131 @@ static bool game_start(void **rom_out, size_t *rom_len_out)
 }
 
 /* Ends the game: save, sound recording, log closed, core unloaded */
+/* ---- 0.2.5: send-to-claude.zip ----
+ * One file with what Claude asks for after a test, written when a game
+ * closes: the text logs (the .txt files in ws-logs, not the .wav recordings), every
+ * game folder's small text files (bench-results, filter, palette, refresh)
+ * and the title folder's, plus the PGO profile if there is one. Roxy opens
+ * 3dsDL in her tablet's browser, downloads this one file and uploads it.
+ * A plain zip without compression ("stored"): local header + data per file,
+ * then the central directory; CRC-32 as zip wants it. */
+#define ZIP_PATH "sdmc:/3ds/vckit/send-to-claude.zip"
+#define ZIP_MAX_FILES 64
+static u32 crc_tab[256];
+static u32 zip_crc(const u8 *p, size_t n)
+{
+   u32 c = 0xFFFFFFFFu;
+   size_t i;
+   if (!crc_tab[1])
+   {
+      u32 k, j, v;
+      for (k = 0; k < 256; k++)
+      {
+         for (v = k, j = 0; j < 8; j++) v = v & 1 ? 0xEDB88320u ^ (v >> 1) : v >> 1;
+         crc_tab[k] = v;
+      }
+   }
+   for (i = 0; i < n; i++) c = crc_tab[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+   return c ^ 0xFFFFFFFFu;
+}
+static void zip_le(u8 *b, u32 v, int n) { int i; for (i = 0; i < n; i++) b[i] = (u8)(v >> (8 * i)); }
+
+static struct { char name[200]; u32 crc, size, off; } zip_ent[ZIP_MAX_FILES];
+static int zip_n;
+static u32 zip_pos, zip_dtime, zip_ddate;
+
+static void zip_add(FILE *z, const char *path, const char *name)
+{
+   size_t len;
+   u8 *d, h[30];
+   size_t nl = strlen(name);
+   if (zip_n >= ZIP_MAX_FILES || nl >= sizeof(zip_ent[0].name)) return;
+   if (!(d = read_whole(path, &len))) return;
+   zip_le(h, 0x04034b50, 4); zip_le(h + 4, 20, 2); zip_le(h + 6, 0, 2); zip_le(h + 8, 0, 2);
+   zip_le(h + 10, zip_dtime, 2); zip_le(h + 12, zip_ddate, 2);
+   zip_ent[zip_n].crc = zip_crc(d, len);
+   zip_le(h + 14, zip_ent[zip_n].crc, 4); zip_le(h + 18, (u32)len, 4); zip_le(h + 22, (u32)len, 4);
+   zip_le(h + 26, (u32)nl, 2); zip_le(h + 28, 0, 2);
+   fwrite(h, 1, 30, z); fwrite(name, 1, nl, z); fwrite(d, 1, len, z);
+   strcpy(zip_ent[zip_n].name, name);
+   zip_ent[zip_n].size = (u32)len;
+   zip_ent[zip_n].off = zip_pos;
+   zip_pos += 30 + (u32)nl + (u32)len;
+   zip_n++;
+   free(d);
+}
+
+static bool zip_wanted(const char *f, bool logs)
+{
+   size_t n = strlen(f);
+   (void)logs;   /* both: text files only (logs, settings, results; not .wav, saves or bench.state) */
+   return n > 4 && !strcasecmp(f + n - 4, ".txt");
+}
+
+static void zip_dir(FILE *z, const char *dir, const char *prefix, bool logs, int depth)
+{
+   DIR *d = opendir(dir);
+   struct dirent *e;
+   char path[600], name[400];
+   if (!d) return;
+   while ((e = readdir(d)))
+   {
+      struct stat st;
+      if (e->d_name[0] == '.') continue;
+      snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+      snprintf(name, sizeof(name), "%s%s", prefix, e->d_name);
+      if (stat(path, &st)) continue;
+      if (S_ISDIR(st.st_mode))
+      {
+         if (depth > 0)
+         {
+            char sub[400];
+            snprintf(sub, sizeof(sub), "%s/", name);
+            zip_dir(z, path, sub, logs, depth - 1);
+         }
+      }
+      else if (zip_wanted(e->d_name, logs) && st.st_size < 1024 * 1024)
+         zip_add(z, path, name);
+   }
+   closedir(d);
+}
+
+static void write_send_zip(void)
+{
+   FILE *z = fopen(ZIP_PATH, "wb");
+   u8 c[46], e[22];
+   u32 cd_start, cd_size = 0;
+   int i;
+   if (!z) return;
+   {
+      time_t t = time(NULL);
+      struct tm *tm = gmtime(&t);
+      zip_dtime = (u32)(tm->tm_hour << 11 | tm->tm_min << 5 | tm->tm_sec / 2);
+      zip_ddate = (u32)((tm->tm_year - 80) << 9 | (tm->tm_mon + 1) << 5 | tm->tm_mday);
+   }
+   zip_n = 0; zip_pos = 0;
+   zip_dir(z, LOG_DIR, "ws-logs/", true, 0);
+   zip_dir(z, title_dir, "game-folders/", false, 1);
+   zip_add(z, "sdmc:/3ds/vckit/ws-pgo-profile.bin", "ws-pgo-profile.bin");
+   cd_start = zip_pos;
+   for (i = 0; i < zip_n; i++)
+   {
+      u32 nl = (u32)strlen(zip_ent[i].name);
+      memset(c, 0, sizeof(c));
+      zip_le(c, 0x02014b50, 4); zip_le(c + 4, 20, 2); zip_le(c + 6, 20, 2);
+      zip_le(c + 12, zip_dtime, 2); zip_le(c + 14, zip_ddate, 2);
+      zip_le(c + 16, zip_ent[i].crc, 4); zip_le(c + 20, zip_ent[i].size, 4); zip_le(c + 24, zip_ent[i].size, 4);
+      zip_le(c + 28, nl, 2); zip_le(c + 42, zip_ent[i].off, 4);
+      fwrite(c, 1, 46, z); fwrite(zip_ent[i].name, 1, nl, z);
+      cd_size += 46 + nl;
+   }
+   memset(e, 0, sizeof(e));
+   zip_le(e, 0x06054b50, 4); zip_le(e + 8, (u32)zip_n, 2); zip_le(e + 10, (u32)zip_n, 2);
+   zip_le(e + 12, cd_size, 4); zip_le(e + 16, cd_start, 4);
+   fwrite(e, 1, 22, z);
+   fclose(z);
+}
+
 static void game_stop(void *rom)
 {
    while (io_save_busy || io_log_busy || io_small_busy)
@@ -2534,6 +2664,7 @@ static void game_stop(void *rom)
    pgo_write();
 #endif
    log_close();
+   write_send_zip();   /* 0.2.5: after the log is closed, so it's complete */
    free(rom);
 }
 

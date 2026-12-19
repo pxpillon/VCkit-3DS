@@ -2,8 +2,8 @@
 
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
-Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6-0.2.4). App 0.7.3+14, VCkit Link 0.2.2,
-GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.2.4 (`wsrunner/`).
+Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6-0.2.5). App 0.7.3+14, VCkit Link 0.2.2,
+GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.2.5 (`wsrunner/`).
 
 ## Who and how
 
@@ -56,7 +56,7 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   **0.1.14 (tested: Kerorican 17.38 -> 16.87 ms per refresh, V30 ~7% faster; Klonoa 15.06, unchanged):** heavy frames spend ~1/3 of their time waiting for instructions (16 KB I-cache vs a
   77 KB + 53 KB interpreter). New patch `v30-tight`: one copy, the 110 hottest opcodes (99% of her 0.1.6 recording, read back
   with gcov) in the loop, the rest in `DoOP_cold`; 0 of 500 PC ROMs differ. Interpreter now has no PGO (profile no longer
-  matches); 0.1.15 = PGO record build (done, her new profile is in wsrunner/pgo/). 0.2.0 = use build from it: Kerorican 17.00 ms (worse than 0.1.14's 16.87; V30 loop grew 55 -> 70 KB from GCC's tracer), Klonoa 14.97. 0.2.1 = same + -fno-tracer for v30mz.c (61 KB): **Kerorican 16.45 ms, Klonoa 14.76 ms per refresh: both keep up. Speed fine-tuning stopped; 0.2.1 is the base. Judder research done (research.md "75 Hz WonderSwan"). 0.2.2 = 0.2.1 + top screen refresh-rate test (Up while paused): registers as expected, but no rate was applied (picker D-pad only). 0.2.3 = test fixed: **the o3ds top LCD runs at 65 / 70 / 75.4 Hz** (horizontal total 414 / 385 / 357, measured 65.02 / 69.80 / 75.33 Hz; how-it-works.md section 9 "0.2.3 result"). **0.2.4 = 75 Hz mode (Down while paused, per game refresh.txt), waiting for her test.** Then: drawing speed for Kerorican (~10% needed at 75 Hz). If yes: 75 Hz mode (needs every frame drawn: Kerorican needs ~10% more speed, Klonoa ~2%). If no: frame blending.** PC test tools:
+  matches); 0.1.15 = PGO record build (done, her new profile is in wsrunner/pgo/). 0.2.0 = use build from it: Kerorican 17.00 ms (worse than 0.1.14's 16.87; V30 loop grew 55 -> 70 KB from GCC's tracer), Klonoa 14.97. 0.2.1 = same + -fno-tracer for v30mz.c (61 KB): **Kerorican 16.45 ms, Klonoa 14.76 ms per refresh: both keep up. Speed fine-tuning stopped; 0.2.1 is the base. Judder research done (research.md "75 Hz WonderSwan"). 0.2.2 = 0.2.1 + top screen refresh-rate test (Up while paused): registers as expected, but no rate was applied (picker D-pad only). 0.2.3 = test fixed: **the o3ds top LCD runs at 65 / 70 / 75.4 Hz** (horizontal total 414 / 385 / 357, measured 65.02 / 69.80 / 75.33 Hz; how-it-works.md section 9 "0.2.3 result"). 0.2.4 = 75 Hz mode (Down while paused, per game refresh.txt). She reported big stutters in screen transitions (since several builds): V30 busy 4x more there, catch-up of up to 4 frames made it jump. **0.2.5 = catch-up capped at 2 frames per refresh + `sdmc:/3ds/vckit/send-to-claude.zip` written at every game close (logs + settings; she gets it via 3dsDL in the browser: ask for that file, not folders). Waiting for her test.** Then: drawing speed for Kerorican (~10% needed at 75 Hz). If yes: 75 Hz mode (needs every frame drawn: Kerorican needs ~10% more speed, Klonoa ~2%). If no: frame blending.** PC test tools:
   `wsrunner/pctest/run.sh`.
   **Screen idea, after the speed work (Roxy agreed to do speed first):** a 75 Hz game on the 60 Hz 3DS screen judders even at
   full speed (every 4th refresh skips a frame). Options: research whether the 3DS LCD timing can be set to 75 Hz (unconfirmed;

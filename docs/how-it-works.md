@@ -1477,6 +1477,24 @@ The top screen can run at ~75.4 Hz (0.2.3 result), so each WonderSwan frame gets
 - Only the top screen changes; a game swiped to the bottom screen runs at the top screen's pace but shows on the
   60 Hz bottom screen (judders there, as before).
 
+### 0.2.5: screen-transition stutter, send-to-claude.zip (built 2026-12-19)
+
+**Transitions (from the 0.2.1-0.2.3 Kerorican logs).** In normal play the game's V30 runs ~2,200 instructions a
+frame and is halted ~85% of the time. In screen transitions it runs 8,000-11,000 and is halted about half the
+time (decompressing the next screen, probably), so a frame costs 9-11 ms of V30 alone. `run_frames` then ran up
+to 4 frames per refresh to keep the game's speed: single loops of 50-80 ms, ~14 pictures a second in jumps, and
+200-280 "sudden jumps" a second in the sound.
+- Change: at most **2 frames per refresh** (one not drawn); frames beyond that are dropped (`frames_due` reset),
+  so the game slows down a little in transitions instead of jumping. Sound can run short there (the existing
+  "sound dry" handling). Normal play is unaffected (it never needs more than 2).
+- The real fix is a faster V30 (~1 us, ~270 ARM cycles per instruction now).
+
+**send-to-claude.zip** (`write_send_zip`, after the log is closed in `game_stop`): `sdmc:/3ds/vckit/send-to-claude.zip`
+with the `.txt` files of `ws-logs/` (not the `.wav`), the `.txt` files of the title folder and each game folder
+(`game-folders/...`: bench-results, filter, palette, refresh, screen; not saves or bench.state), and
+`ws-pgo-profile.bin` if present. Plain "stored" zip (no compression), CRC-32, written by hand (local headers +
+central directory); checked on PC with `unzip -t`. Roxy downloads it through 3dsDL in her tablet's browser.
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

@@ -1809,6 +1809,7 @@ Fixed in the C core too (`JMP_DONE`).
   assembly core.
 - The log's instruction counts now count only the instructions run in C (the ones the assembly core
   hands over), so they show how much still falls back.
+- Final frame test with all patches: 0 of 500 ROMs differ between the C core and the assembly core.
 
 **A Mednafen bug found by the frame test (fix-eeprom.patch, new):** on carts with no internal-cart
 EEPROM save, `eeprom_size` is 0, and Mednafen masks the EEPROM address with `eeprom_size - 1`, which

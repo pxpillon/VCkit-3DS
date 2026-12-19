@@ -1008,6 +1008,28 @@ What it says:
 - What's left per instruction is mostly the flag work: every add/inc stores six flag values (carry,
   overflow, aux, sign, zero, parity). Changing that (lazy flags) would be a much bigger rewrite.
 
+### What 0.1.5 measured (Roxy's logs, 2026-12-19)
+
+| Game | Drawn frame | Hidden frame | New pictures/s | V30 CPU (sampled) |
+|---|---|---|---|---|
+| Kerorican (colour) | 15.79 ms | 7.93 ms | 43.7 | 8.16 ms |
+| Klonoa (mono) | 15.68 ms | 7.09 ms | 46.6 | 6.9 ms |
+
+Better than 0.1.4 (Kerorican 35.1, Klonoa 38.6 pictures/s) and a little better than 0.1.3 (42.2 / 41.6).
+Still about 2-2.4 ms short of a new picture on every refresh (drawn + 0.26 x hidden must be under ~15.5 ms).
+Runs where she played different scenes are noisy to compare, so the next build adds a fixed benchmark.
+
+### Planned next (0.1.6, not built yet)
+
+- Profile recording build (PGO), the same way as the GB runner (`runner/build.sh` CORE_PGO, `runner/source/main.c`
+  `pgo_write()`): core built with `-fprofile-generate -fprofile-info-section=gcov_info -fprofile-update=single`,
+  profile written to `sdmc:/3ds/vckit/ws-pgo-profile.bin` (its own name) when a game stops. Then 0.1.7 uses it
+  (`-fprofile-use -fprofile-partial-training`, LTO off: LTO + PGO crashes GCC 16.1).
+- Benchmark spot: Y while paused saves `bench.state` in the game's folder. At game start, if it exists: load it,
+  run ~300 drawn + ~300 hidden frames with no input and sound muted, log ms per frame, then unload and load the
+  game fresh before her save is read.
+- Later: lazy flags in the V30 core (big rewrite).
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

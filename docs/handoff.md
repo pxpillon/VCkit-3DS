@@ -40,7 +40,9 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   build (ARM11 hardware counters, emulator counts, time per layer): ~3 ms short per refresh; hidden frames
   cost 8 ms for only ~5,400 V30 instructions (unexplained). 0.1.4: drawing changes ~neutral; the V30 CPU is
   ~8 ms a frame. 0.1.5: V30 interpreter overhead cut (DoOP inlined, inline interrupt check / reads / RAM
-  writes), -25% instructions on PC; waiting for its logs. Next ideas: PGO, lazy flags. Idea: give the GB runner the same per-game logs.
+  writes), -25% instructions on PC. 0.1.5 logs: Kerorican 43.7, Klonoa 46.6 new pictures/s (best yet, still ~2 ms short).
+  **Next = 0.1.6: PGO record build + Y-to-save benchmark spot** (plan in how-it-works.md section 9 "Planned next");
+  then 0.1.7 PGO use build, compared on the benchmark. Later: lazy flags. Idea: give the GB runner the same per-game logs.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

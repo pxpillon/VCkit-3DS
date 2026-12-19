@@ -1566,3 +1566,22 @@ What changed (`zzz-small.patch`, and `V30_FLAGS` in build.sh):
 How to read the result: if Kerorican's per-refresh time drops clearly below 0.2.1's 16.45 ms, code size
 matters, and the next step is a compact rewrite of the instruction handlers (shared operand-decode and
 flag code, so the loop fits in 16 KB). If it's the same or slower, size isn't the limit.
+
+**0.2.7 result (tested 2026-12-19, benchmark vs 0.2.5): code size matters.**
+
+| | 0.2.5 | 0.2.7 |
+|---|---|---|
+| Kerorican, per refresh (60 Hz) | 16.63 ms | **15.50 ms** |
+| Kerorican, V30 time per frame (drawn / hidden) | 7.75 / 7.52 ms | **6.98 / 6.72 ms** |
+| Kerorican, instruction cache misses per hidden frame | 5987 | **4118** |
+| Klonoa, hidden frame | 4.78 ms | **4.37 ms** |
+| Klonoa, V30 time per frame | 4.47 / 4.55 ms | **4.13 / 4.18 ms** |
+| Klonoa, drawn frame | 13.58 ms | 13.89 ms |
+
+- The V30 got about 10% faster and the instruction cache misses fell by about 30%, with the same V30
+  work. So the 16 KB cache really is a limit, and a smaller loop is worth going further with.
+- Klonoa's drawn frames got 2% slower. Its drawing code had more cache misses (11960 -> 14148), probably
+  because the code moved around in memory and now collides with something else in the cache. Not
+  confirmed; to watch.
+- Kerorican's frame is about half V30 and half drawing (drawn 13.9 ms = V30 7.0 + drawing 7.8). At
+  75 Hz (13.26 ms budget), the V30 needs to drop to about 5.5 ms.

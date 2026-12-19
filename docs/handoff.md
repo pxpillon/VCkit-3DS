@@ -44,8 +44,9 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   0.1.6 (PGO record build + Y-to-save benchmark spot) recorded fine. **0.1.7 = PGO use build from that recording
   (`wsrunner/pgo/ws-pgo-profile.bin`), built, waiting for her test**: she saves a benchmark spot (Y) in each game,
   restarts, and sends the logs + `bench-results.txt`. 0.1.7 benchmarked: Kerorican 21.5 ms per refresh (drawing ~17 ms
-  at her spot!), Klonoa 15.1 ms. 0.1.8 (same without PGO) measured: PGO gains only 1-2%, kept. **0.1.9 = PGO + drawing breakdown in the benchmark
-  log, built, waiting for her Kerorican log** (how-it-works.md section 9 "0.1.9"). Then speed up whichever drawing part is heavy. Later: lazy flags. Idea: give the GB runner the same per-game logs.
+  at her spot!), Klonoa 15.1 ms. 0.1.8 (same without PGO) measured: PGO gains only 1-2%, kept. 0.1.9 (drawing breakdown) tested: at Kerorican's spot, 10 of the 17 ms
+  of drawing is NOT drawing code but cache thrashing between the line renderer and the V30 (line-by-line alternation).
+  Proposed next: catch-up ("partial update", like MAME) rendering, checked on PC first (how-it-works.md section 9 "0.1.9 results"). Later: lazy flags. Idea: give the GB runner the same per-game logs.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

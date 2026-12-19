@@ -1102,7 +1102,7 @@ reinstalls whichever build is faster.
 PGO is kept (it's free), but the gain is small, nothing like Gambatte's. Kerorican's spot is limited by drawing
 (~17 ms), not by the V30.
 
-### 0.1.9: drawing breakdown in the benchmark (built, waiting for Roxy's test)
+### 0.1.9: drawing breakdown in the benchmark (tested 2026-12-19)
 
 PGO build (as 0.1.7), core unchanged (so the profile still matches); only the runner's benchmark logs more:
 - One drawn frame in 4 is "sampled": the core times its layers there (`vckit_lay_on`, zz-measure.patch:
@@ -1116,6 +1116,38 @@ PGO build (as 0.1.7), core unchanged (so the profile still matches); only the ru
   one pair of events per quarter of the run.
 - The main numbers now leave out the sampled frames and read the hardware counters around each frame
   (~0.01 ms), so they are comparable with 0.1.7 to within noise.
+
+**0.1.9 results** (same spots; main numbers match 0.1.7 within noise):
+
+| | Kerorican | Klonoa |
+|---|---|---|
+| drawn - hidden | 17.01 ms | 8.97 ms |
+| layers, clock cost removed (bg / fg / sprites / colour pass) | ~5.8 ms (3.16 / 1.76 / 1.37 / 1.30, minus 1.77 clock) | ~7.8 ms (2.95 / 3.82 / 1.04 / 0.91, minus 0.95) |
+| picture hand-off | 0.87 ms | 0.87 ms |
+| **the rest** | **10.32 ms** | 0.33 ms |
+| tile rows decoded per drawn frame | 50.5 | 19.4 |
+| extra ARM instructions in a drawn frame | +2.10 M | +1.48 M |
+| extra cycles waiting for instructions (I-cache) | +1.31 M (~4.9 ms) | +0.08 M |
+| extra cycles waiting for data (D-cache) | +1.00 M (~3.7 ms) | +0.72 M |
+
+In the core, a drawn frame differs from a hidden one only in `wsScanline` (fully covered by the layer timers)
+and `video_refresh` (timed). So Kerorican's 10 ms "rest" isn't drawing code. It is the rest of the emulator
+(V30 CPU, sound, timers) running slower in drawn frames. The hardware counters point to the caches: the
+o3ds ARM11 has 16 KB of instruction cache and 16 KB of data cache, and no L2. The core alternates every line:
+draw one line (`wsScanline`, colour pass, tile caches, ColorMap), then run 128 V30 cycles
+(`v30mz_execute_inner`, 77 KB of code). Each switch pushes the other's code and data out of the caches, 144
+times a frame. Kerorican's V30 is busy (about 5,000 instructions a frame, versus Klonoa's mostly halted
+CPU), so it pays for that on every line. Even the clock reads cost almost twice as much in Kerorican
+(1.77 vs 0.95 ms for the same 720 reads). This is the explanation the counters support best, but not yet a
+direct measurement.
+
+**Next idea: catch-up ("partial update") rendering**, the method MAME uses (`screen_device::update_partial`):
+don't draw each line straight away. Draw the lines owed only when something that changes the picture is
+about to be written (video ports, the palettes, tile data or maps in RAM), and at the end of the visible
+frame. The picture comes out identical, because every line is drawn with the state it would have had. In
+most frames it means one batch of 144 lines instead of 144 switches. Games that change a register on every
+line just fall back to line-by-line, as now. To be checked against the original core on PC
+(random-code ROMs, picture/sound/RAM) before it goes on the 3DS.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

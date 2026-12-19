@@ -1527,3 +1527,22 @@ save states, sound filter choice, the VCkit menu.
   - It draws this Snes9x garbled, which is a known issue.
   - Its networking behaves like a PC, so a pass there isn't proof for a real 3DS.
 - **Real 3DS (o3ds, Luma):** what we test on before calling anything done.
+
+### 0.2.6: top screen timing safety reset (built 2026-12-19)
+Problem: after using the 75 Hz mode, Roxy's HOME menu ran very slow until a full power-off. The top screen
+was left at ~75 Hz, and the HOME menu times itself to the screen.
+
+Cause (confirmed in libctru's `apt.c`, `aptWaitForWakeUp`): when the app is closed from the HOME menu,
+the system first wakes it with `APTCMD_WAKEUP_EXIT`, and that runs the ONRESTORE hook. Our `hz75_hook`
+took that as "back from HOME" and turned 75 Hz on again just before the app closed. Also, the ONEXIT
+hook runs inside `aptExit`, after `gfxExit` has closed the GPU service, so a reset there can't write.
+
+Fix:
+- `st_force_default()` writes the known normal timing from constants (horizontal total 450 first,
+  then the positions, then 0x60), reads it back, and tries up to 3 times. It no longer uses a copy
+  read earlier, which could itself be wrong.
+- Every switch back to normal uses it, even if the "75 Hz on" flag already says off.
+- The ONRESTORE/ONWAKEUP hook doesn't re-apply 75 Hz when `aptShouldClose()` is true (the app is closing).
+- At app exit it unhooks and resets the timing before `C3D_Fini`/`gfxExit`.
+- At app start it checks the timing and resets it if a crash left it changed. This is logged at the
+  next game start as "screen timing: ... wasn't at its normal timing when the app started".

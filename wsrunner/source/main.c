@@ -1611,16 +1611,50 @@ static void st_write(u32 reg, const u32 *d, u8 n)
    if (R_FAILED(r) && !R_FAILED(st_res)) st_res = r;
 }
 
+/* ---- 0.2.6: safety reset of the top screen's timing ----
+ * After the 75 Hz mode, Roxy's HOME menu ran slow: the top screen was left at
+ * ~75 Hz, and the HOME menu paces itself to the screen. Cause found in
+ * libctru's apt.c: closing from the HOME menu first wakes the app
+ * (APTCMD_WAKEUP_EXIT), which calls the ONRESTORE hook, so hz75_hook turned
+ * 75 Hz back on just before the app closed. So now: the normal timing is
+ * written from constants (st_expect_h, not from a copy read earlier), read back
+ * and written again if it didn't take; this runs on every switch back to
+ * normal, at app start (in case an earlier run crashed at 75 Hz) and at app
+ * exit while the GPU service is still open (the ONEXIT hook runs after
+ * gfxExit, too late to write). */
+static bool st_is_default(void)
+{
+   u32 r[ST_WORDS];
+   int i;
+   if (R_FAILED(GSPGPU_ReadHWRegs(PDC0_REGS, r, sizeof(r)))) return false;
+   for (i = 0; i < 8; i++)
+      if (r[i] != st_expect_h[i]) return false;
+   return r[24] == (449u << 16 | 209);
+}
+
+static int st_force_default(void)      /* 0: was normal, 1: reset, -1: failed */
+{
+   u32 disp = 449u << 16 | 209;
+   int t;
+   if (st_is_default()) return 0;
+   for (t = 0; t < 3; t++)
+   {
+      st_write(PDC0_REGS, &st_expect_h[0], 4);        /* total first (growing) */
+      st_write(PDC0_REGS + 4, &st_expect_h[1], 7 * 4);
+      st_write(PDC0_REGS + 0x60, &disp, 4);
+      if (st_is_default()) return 1;
+   }
+   return -1;
+}
+
 static void st_apply(int m)
 {
    u32 h[8], disp, d = 450 - st_modes[m].htotal;
    int i;
    if (m == 0)
    {
-      if (!st_changed) return;
-      st_write(PDC0_REGS, &st_orig[0], 4);          /* total first (growing) */
-      st_write(PDC0_REGS + 4, &st_orig[1], 7 * 4);
-      st_write(PDC0_REGS + 0x60, &st_orig[24], 4);
+      if (st_force_default() < 0)
+         dlog("screen timing: couldn't put the top screen back to normal (result %08lx)", (unsigned long)st_res);
       st_changed = false;
       return;
    }
@@ -1654,6 +1688,7 @@ static void st_hook(APT_HookType hook, void *param)
  * and on exit (hz75_hook); back to 75 Hz on returning. */
 #define HZ75_MODE 3   /* st_modes[3]: horizontal total 357 */
 static bool hz75_on, hz75_ok = true, game_loaded;
+static int  st_start_reset;   /* 0.2.6: st_force_default() result at app start */
 static aptHookCookie hz75_cookie;
 static u64 hz75_frames, hz75_hidden;   /* frames run / not drawn while at 75 Hz */
 
@@ -1684,12 +1719,14 @@ static void hz75_set(bool on)
       dlog("75 Hz mode: top screen on (horizontal total %lu, %.2f Hz expected, write result %08lx)",
             (unsigned long)st_modes[HZ75_MODE].htotal, screen_hz, (unsigned long)st_res);
    }
-   else if (!on && hz75_active)
+   else if (!on)
    {
-      st_apply(0);
+      bool was = hz75_active;
+      st_apply(0);   /* 0.2.6: always checked, even if the flag says it's off */
       hz75_active = false;
       screen_hz = SCREEN_HZ_60;
-      dlog("75 Hz mode: top screen back to normal");
+      if (was)
+         dlog("75 Hz mode: top screen back to normal (checked: %s)", st_is_default() ? "yes" : "NO");
    }
    refresh_last = 0;    /* pacing: start counting refreshes again */
    frames_due = 0.0;
@@ -1698,11 +1735,16 @@ static void hz75_set(bool on)
 static void hz75_hook(APT_HookType hook, void *param)
 {
    (void)param;
-   if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT)
+   if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP)
    {
-      if (hz75_active) { st_apply(0); hz75_active = false; screen_hz = SCREEN_HZ_60; }
+      st_apply(0);   /* 0.2.6: always, not only when hz75_active says so */
+      hz75_active = false;
+      screen_hz = SCREEN_HZ_60;
    }
-   else if ((hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) && hz75_on && hz75_ok && game_loaded)
+   /* 0.2.6: not when the wake-up is the system closing the app (see above);
+    * ONEXIT is left out: it runs after gfxExit, the exit code resets instead */
+   else if ((hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) && hz75_on && hz75_ok && game_loaded
+         && !aptShouldClose())
       hz75_set(true);
 }
 
@@ -2428,6 +2470,12 @@ static bool game_start(void **rom_out, size_t *rom_len_out)
 
    log_open();
    dlog("game: %s", game_path);
+   if (st_start_reset)
+   {
+      dlog("screen timing: the top screen wasn't at its normal timing when the app started; %s",
+            st_start_reset > 0 ? "put back to normal" : "couldn't put it back");
+      st_start_reset = 0;
+   }
    dlog("settings in %s", game_dir);
    if (!(rom = read_whole(game_path, &rom_len)) || rom_len < 65536)
    {
@@ -2677,6 +2725,7 @@ int main(void)
    FILE *f;
 
    gfxInitDefault();
+   st_start_reset = st_force_default();   /* 0.2.6: logged in game_start */
    osSetSpeedupEnable(true);
    romfsInit();
    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
@@ -2924,6 +2973,8 @@ out:
       C3D_RenderTargetDelete(pre_target);
    if (pre_tex.data)
       C3D_TexDelete(&pre_tex);
+   aptUnhook(&hz75_cookie);
+   st_force_default();   /* 0.2.6: while the GPU service is still open */
    C2D_Fini();
    C3D_Fini();
    romfsExit();

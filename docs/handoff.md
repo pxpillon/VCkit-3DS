@@ -48,8 +48,9 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   of drawing is NOT drawing code but cache thrashing between the line renderer and the V30 (line-by-line alternation).
   0.1.10 = catch-up rendering (`core-patches/w-catchup.patch`, PC-checked identical on 500 test ROMs): **slower on
   hardware** (Kerorican 23.1 ms per refresh vs 21.4). 0.1.11 (measuring) confirmed: Kerorican's V30 is ~9 ms slower in drawn
-  frames (cache eviction, mostly I-cache); catch-up can't batch because the game writes tile data all frame. **0.1.12 = catch-up removed + drawing code at -Os,
-  waiting for her benchmark.** Being researched: drawing on the o3ds second core (how-it-works.md section 9 "0.1.11 results"). PC test tools:
+  frames (cache eviction, mostly I-cache); catch-up can't batch because the game writes tile data all frame. 0.1.12 (catch-up removed, drawing at -Os): worse, -Os to be dropped.
+  **New explanation: Kerorican has a 2-frame rhythm and the benchmark's drawn frames always land on its heavy half**
+  (how-it-works.md section 9 "0.1.12 results"). If confirmed, the real problem is V30 speed, not caches. PC test tools:
   `wsrunner/pctest/run.sh`.
   **Screen idea, after the speed work (Roxy agreed to do speed first):** a 75 Hz game on the 60 Hz 3DS screen judders even at
   full speed (every 4th refresh skips a frame). Options: research whether the 3DS LCD timing can be set to 75 Hz (unconfirmed;

@@ -1231,7 +1231,7 @@ Options considered next: drop catch-up (no gain, ~0.4 ms cost per frame); make t
 syscore), which has its own L1 caches and would also run the drawing in parallel. That needs research first:
 the time limit on app threads on core 1, and how other 3DS emulators use it.
 
-### 0.1.12: catch-up removed, drawing code built for size (built, waiting for Roxy's test)
+### 0.1.12: catch-up removed, drawing code built for size (tested 2026-12-19: worse)
 
 - `core-patches/w-catchup.patch` removed (no gain on hardware, ~0.4 ms per frame cost); zz-measure.patch is back to
   its 0.1.9 form. With the core the same as 0.1.9 again, the 0.1.6 PGO profile fully matches (no warnings).
@@ -1242,6 +1242,33 @@ the time limit on app threads on core 1, and how other 3DS emulators use it.
   may get a little slower.
 - The benchmark keeps the 0.1.11 V30 timing (drawn vs hidden frames), and the build line in the log and
   `bench-results.txt` says "(drawing code -Os)".
+
+**0.1.12 results:**
+
+| | 0.1.9 | 0.1.12 (-Os drawing) |
+|---|---|---|
+| Kerorican per refresh | 21.41 ms | 22.52 ms |
+| Kerorican V30 drawn / hidden frames | (0.1.11: 13.18 / 4.19) | 13.59 / 3.86 ms |
+| Kerorican extra I-cache misses in a drawn frame | +33 k | +33 k |
+| Klonoa per refresh | 15.24 ms | 18.64 ms (drawing 8.97 -> 12.48 ms) |
+
+Shrinking the renderer from 10.4 KB to 3 KB left Kerorican's I-cache misses and its V30 gap exactly where they
+were, and made Klonoa's drawing much slower. So -Os is dropped, and the renderer's code size isn't what slows
+the V30.
+
+**A better explanation: Kerorican works in a 2-frame rhythm.** The benchmark alternates hidden, drawn, hidden,
+drawn from the same saved moment, so the drawn frames are always the same frames of the game's own cycle. If
+the game does its heavy work (logic, decompressing graphics into tile RAM: the ~70 tile writes seen in 0.1.11)
+every other frame, all that work lands in the "drawn" frames. The numbers fit:
+- The V30's average over both kinds of frame, (13.6 + 3.9) / 2 = 8.7 ms, matches the V30 time measured in real
+  play in 0.1.5 (8.16 ms, sampled in hidden frames, which fall on both halves of the cycle).
+- Drawn frames run ~2.2 M more ARM instructions, far more than drawing needs (Klonoa: ~1.5 M for more drawing work).
+- Klonoa (no such rhythm) shows no V30 gap.
+If that's right, "drawn - hidden" was never the cost of drawing in Kerorican. Its real cost is the V30 (~8.7 ms a
+frame on average, ~11 ms per refresh) plus ~6-7 ms of drawing per refresh. The fix would be CPU speed (lazy flags,
+an assembly V30 core), and the cache work (catch-up, -Os, the second-core plan) was aimed at the wrong thing for
+this game. To be confirmed by the next build (two benchmark passes with opposite order, V30 instructions counted
+per frame).
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

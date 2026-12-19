@@ -1356,6 +1356,16 @@ also be a bit faster.
 - Klonoa unchanged (+0.07 ms, noise or the lost profile); its V30 (4.7 ms) was never limited by code loading.
 - Next: a new PGO recording so the interpreter gets its profile back (0.1.7 vs 0.1.8 showed 1-2%).
 
+### 0.1.15: new PGO record build (built 2026-12-19)
+
+- Same code as 0.1.14, built with `CORE_PGO=record build.sh` (the committed `build.sh` still defaults to `use`).
+  The core counts every branch while played, so it runs much slower than normal; that's expected.
+- When a game stops (quit or change game), `pgo_write()` saves `sdmc:/3ds/vckit/ws-pgo-profile.bin`,
+  replacing the 0.1.6 recording. Play Kerorican and Klonoa for a few minutes each (normal play; B skips the
+  benchmark at start, it isn't needed here).
+- Her file then goes to `wsrunner/pgo/ws-pgo-profile.bin`, and the next build is a normal `use` build. That
+  build is **0.2.0**, not 0.1.16: the CIA's micro version can't go above 15.
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

@@ -1383,7 +1383,7 @@ Kerorican's V30 8.12 / 7.91 ms (0.1.14: 8.03 / 7.68); heavy frame waiting for in
 (0.1.14: 0.88 M), instruction cache misses 34,313 (32,199). So for Kerorican the bigger loop cost more than the
 profile gained; Klonoa gained a little.
 
-### 0.2.1: profile kept, V30 loop not grown (built 2026-12-19)
+### 0.2.1: profile kept, V30 loop not grown (tested 2026-12-19)
 
 - What grew the loop: GCC's **tracer** (`-ftracer`, turned on by `-fprofile-use`). It makes copies of hot code
   paths (tail duplication) so each copy can be optimised for one path. Size test with the profile: as built
@@ -1392,6 +1392,18 @@ profile gained; Klonoa gained a little.
   turn off). Everything else as 0.2.0, same profile.
 - V30 loop: 61 KB with profile (0.1.14: 55 KB without; 0.2.0: 70 KB with). To beat: 0.1.14's 16.87 ms for
   Kerorican, 0.2.0's 14.97 for Klonoa.
+
+**0.2.1 results (bench-results.txt): best so far for both games.**
+
+| per refresh (budget 16.72 ms) | 0.1.13 | 0.1.14 | 0.2.0 | 0.2.1 |
+|---|---|---|---|---|
+| Kerorican | 17.38 | 16.87 | 17.00 | **16.45** |
+| Klonoa | 14.99 | 15.06 | 14.97 | **14.76** |
+
+- Kerorican now keeps up on average (0.27 ms to spare); its heavy frames are still over budget on their own,
+  the light ones make up for it. Klonoa has ~2 ms to spare.
+- The fine-tuning stops here (Roxy and I agreed, 2026-12-19): 0.2.1 is the base. Next is the 75 Hz judder,
+  which needs drawing every frame, so it also needs more speed (see the judder research in research.md).
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

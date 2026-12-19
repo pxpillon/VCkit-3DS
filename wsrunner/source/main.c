@@ -820,11 +820,20 @@ static bool environment(unsigned cmd, void *data)
 
 /* The core's frame (224x144, RGB565), turned for vertical games:
  * pixel (x, y) goes to column y, row 223 - x (ROTATE_PIXEL_BUF) */
+static u64 bench_vid_ticks; /* 0.1.9: time in video_refresh, for the benchmark */
+static void video_refresh_body(const void *data, unsigned w, unsigned h, size_t pitch);
 static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 {
-   unsigned x, y;
+   u64 t0;
    if (!data)
       return; /* a hidden frame: nothing drawn */
+   t0 = svcGetSystemTick();
+   video_refresh_body(data, w, h, pitch);
+   bench_vid_ticks += svcGetSystemTick() - t0;
+}
+static void video_refresh_body(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   unsigned x, y;
    if (w > 256) w = 256;
    if (h > 256) h = 256;
    if (rotation && w <= 256 && h <= 256)
@@ -1872,6 +1881,19 @@ static bool bench_run(struct retro_game_info *gi)
    int count[2] = { 0, 0 }, i;
    bool skipped = false;
    float avg[2], mx[2], per_refresh;
+   /* 0.1.9: drawing breakdown. One drawn frame in 4 is "sampled": the core
+    * times its layers there (5 clock reads per line), which itself costs a
+    * little, so those frames are kept out of the main drawn average and
+    * their extra time is shown as the clock cost. */
+   u64 samp_sum = 0, vid_sum = 0, tiles[2] = { 0, 0 };
+   int samp_count = 0;
+   u64 hw[4][2][3];       /* hardware counters: [pair][drawn / hidden][event 0, event 1, cycles] */
+   int hw_frames[4][2];
+   unsigned lines_bg, lines_fg, lines_spr, spr_visits;
+   memset(hw, 0, sizeof(hw));
+   memset(hw_frames, 0, sizeof(hw_frames));
+   memset(vckit_lay_ticks, 0, sizeof(vckit_lay_ticks));
+   vckit_cnt_lines_bg = vckit_cnt_lines_fg = vckit_cnt_lines_spr = vckit_cnt_spr_visits = 0;
 
    bench_path(p, sizeof(p), "bench.state");
    if (!(st = read_whole(p, &n)))
@@ -1888,7 +1910,10 @@ static bool bench_run(struct retro_game_info *gi)
    for (i = 0; i < BENCH_FRAMES && aptMainLoop(); i++)
    {
       int hidden = !(i & 1);
-      u64 t0, dt;
+      int sampled = !hidden && ((i >> 1) & 3) == 0;
+      int pair = i / (BENCH_FRAMES / 4);
+      unsigned tiles0 = vckit_cnt_tile_decode;
+      u64 t0, dt, pv0[3], pv1[3];
       if (i % 60 == 0)
       {
          snprintf(line, sizeof(line), "%d of %d frames", i, BENCH_FRAMES);
@@ -1900,17 +1925,43 @@ static bool bench_run(struct retro_game_info *gi)
             break;
          }
       }
+      if (perf_ok && i % (BENCH_FRAMES / 4) == 0)
+         perf_set_pair(pair); /* each quarter of the run measures another pair of events */
       if (buf_status_cb)
          buf_status_cb(true, 50, hidden);
+      vckit_lay_on = sampled;
+      bench_vid_ticks = 0;
+      if (perf_ok)
+         perf_read(pv0);
       t0 = svcGetSystemTick();
       retro_run();
       dt = svcGetSystemTick() - t0;
+      if (perf_ok)
+      {
+         int k;
+         perf_read(pv1);
+         for (k = 0; k < 3; k++)
+            hw[pair][hidden][k] += pv1[k] - pv0[k];
+         hw_frames[pair][hidden]++;
+      }
+      vckit_lay_on = 0;
+      tiles[hidden] += vckit_cnt_tile_decode - tiles0;
+      if (sampled)
+      {
+         samp_sum += dt;
+         samp_count++;
+         continue;
+      }
+      if (!hidden)
+         vid_sum += bench_vid_ticks;
       sum[hidden] += dt;
       count[hidden]++;
       if (dt > max[hidden])
          max[hidden] = dt;
    }
    bench_on = false;
+   lines_bg = vckit_cnt_lines_bg; lines_fg = vckit_cnt_lines_fg;
+   lines_spr = vckit_cnt_lines_spr; spr_visits = vckit_cnt_spr_visits;
    free(st);
    staged = 0;
 
@@ -1928,6 +1979,40 @@ static bool bench_run(struct retro_game_info *gi)
       snprintf(line, sizeof(line), "drawn %.2f ms (max %.2f), hidden %.2f ms (max %.2f); "
             "per refresh about %.2f of %.2f ms", avg[0], mx[0], avg[1], mx[1], per_refresh, 1000.0f / SCREEN_HZ);
       dlog("benchmark (%d drawn + %d hidden frames, emulator only): %s", count[0], count[1], line);
+      /* 0.1.9: where a drawn frame's extra time goes */
+      if (samp_count)
+      {
+         int d = count[0] + samp_count; /* all drawn frames, for the per-frame counts */
+         double lay[4], lsum = 0, samp = samp_sum / TICKS_PER_MS / samp_count;
+         double vid = vid_sum / TICKS_PER_MS / count[0];
+         int k;
+         for (k = 0; k < 4; k++)
+            lsum += lay[k] = vckit_lay_ticks[k] / TICKS_PER_MS / samp_count;
+         dlog("benchmark drawing: drawn - hidden = %.2f ms. Layers (%d sampled frames): background %.2f ms, "
+               "foreground %.2f, sprites %.2f, colour pass %.2f (together %.2f, of which ~%.2f is the clock reads: "
+               "sampled frames took %.2f ms); picture hand-off (video_refresh) %.2f ms; the rest %.2f ms",
+               avg[0] - avg[1], samp_count, lay[0], lay[1], lay[2], lay[3], lsum, samp - avg[0], samp, vid,
+               (avg[0] - avg[1]) - (lsum - (samp - avg[0])) - vid);
+         dlog("benchmark drawing, per drawn frame: lines with background %.0f, foreground %.0f, sprites %.0f, "
+               "sprite rows drawn %.0f; tile rows decoded %.1f per drawn frame, %.1f per hidden frame",
+               (double)lines_bg / d, (double)lines_fg / d, (double)lines_spr / d, (double)spr_visits / d,
+               (double)tiles[0] / d, count[1] ? (double)tiles[1] / count[1] : 0);
+      }
+      if (perf_ok)
+      {
+         int pr;
+         for (pr = 0; pr < 4; pr++)
+         {
+            double c[2][3];
+            int h, k;
+            for (h = 0; h < 2; h++)
+               for (k = 0; k < 3; k++)
+                  c[h][k] = hw_frames[pr][h] ? (double)hw[pr][h][k] / hw_frames[pr][h] : 0;
+            dlog("benchmark hardware, per drawn / hidden frame: cycles %.0f / %.0f; %s %.0f / %.0f; %s %.0f / %.0f",
+                  c[0][2], c[1][2], perf_pairs[pr].n[0], c[0][0], c[1][0], perf_pairs[pr].n[1], c[0][1], c[1][1]);
+         }
+         perf_set_pair(0);
+      }
       {
          FILE *f;
          time_t now = time(NULL);
@@ -1950,6 +2035,13 @@ static bool bench_run(struct retro_game_info *gi)
             break;
       }
    }
+
+   /* the per-second counters start clean after the benchmark */
+   vckit_cnt_insn = vckit_cnt_halt_cycles = vckit_cnt_exec_cycles = vckit_cnt_tile_decode = 0;
+   vckit_cnt_lines_bg = vckit_cnt_lines_fg = vckit_cnt_lines_spr = vckit_cnt_spr_visits = 0;
+   vckit_cnt_mem_writes = vckit_cnt_mem_reads_slow = vckit_cnt_port_writes = vckit_cnt_port_reads = 0;
+   vckit_cnt_snd_updates = vckit_cnt_snd_steps = 0;
+   memset(vckit_lay_ticks, 0, sizeof(vckit_lay_ticks));
 
    /* Fresh start, so nothing from the benchmark (state, save memory) is kept */
    retro_unload_game();

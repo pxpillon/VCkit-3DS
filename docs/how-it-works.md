@@ -1085,12 +1085,37 @@ At Kerorican's spot the CPU side is light (hidden 3.5 ms), but drawing costs ~17
 There, the picture is the bottleneck, not the V30. She only ran the benchmarks, so there's no real-play
 comparison with 0.1.5.
 
-### 0.1.8: comparison build without PGO (built, waiting for Roxy's test)
+### 0.1.8: comparison build without PGO (tested 2026-12-19)
 
 `VERSION=0.1.8 CORE_PGO=off build.sh`: -O3 + LTO, the same settings as 0.1.5, plus the 0.1.6 benchmark. It
 is saved as `builds/vckit-ws-runner-test-0.1.8-nopgo.cia` (`build.sh`'s default stays `use`). Same title ID,
 so it finds the same `bench.state` files and adds its line to the same `bench-results.txt`. After that she
 reinstalls whichever build is faster.
+
+**0.1.7 vs 0.1.8 on the same spots** (the benchmark repeats to within a few hundredths of a ms):
+
+| Game | 0.1.7 PGO: drawn / hidden / per refresh | 0.1.8 no PGO | Gain |
+|---|---|---|---|
+| Kerorican | 20.61 / 3.52 / 21.53 ms | 20.82 / 3.48 / 21.73 ms | ~1% |
+| Klonoa | 13.80 / 4.82 / 15.06 ms | 14.09 / 5.07 / 15.41 ms | ~2% |
+
+PGO is kept (it's free), but the gain is small, nothing like Gambatte's. Kerorican's spot is limited by drawing
+(~17 ms), not by the V30.
+
+### 0.1.9: drawing breakdown in the benchmark (built, waiting for Roxy's test)
+
+PGO build (as 0.1.7), core unchanged (so the profile still matches); only the runner's benchmark logs more:
+- One drawn frame in 4 is "sampled": the core times its layers there (`vckit_lay_on`, zz-measure.patch:
+  background, foreground, sprites, colour pass, 5 clock reads per line). Those frames are left out of the main
+  drawn average, and how much slower they are is shown as the clock cost, so the layer times can be corrected.
+- `video_refresh` (the copy into the texture buffer + the GPU transfer) is timed separately.
+- "The rest" = drawn - hidden - (layers - clock cost) - hand-off: whatever drawing does outside those parts.
+- Per drawn frame: lines with background / foreground / sprites, sprite rows drawn, and tile rows decoded
+  (drawn vs hidden frames).
+- The ARM11 hardware counters (cycles, cache misses, stalls, mispredicted branches) for drawn and hidden frames,
+  one pair of events per quarter of the run.
+- The main numbers now leave out the sampled frames and read the hardware counters around each frame
+  (~0.01 ms), so they are comparable with 0.1.7 to within noise.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

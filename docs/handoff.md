@@ -2,8 +2,8 @@
 
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
-Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6 / 0.1.7). App 0.7.3+14, VCkit Link 0.2.2,
-GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.7 (`wsrunner/`).
+Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6-0.1.9). App 0.7.3+14, VCkit Link 0.2.2,
+GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.9 (`wsrunner/`).
 
 ## Who and how
 
@@ -44,8 +44,8 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   0.1.6 (PGO record build + Y-to-save benchmark spot) recorded fine. **0.1.7 = PGO use build from that recording
   (`wsrunner/pgo/ws-pgo-profile.bin`), built, waiting for her test**: she saves a benchmark spot (Y) in each game,
   restarts, and sends the logs + `bench-results.txt`. 0.1.7 benchmarked: Kerorican 21.5 ms per refresh (drawing ~17 ms
-  at her spot!), Klonoa 15.1 ms. **0.1.8 = the same without PGO, only for comparing** (`builds/vckit-ws-runner-test-0.1.8-nopgo.cia`),
-  waiting for her bench-results.txt (how-it-works.md section 9 "0.1.8"). Then: look at why Kerorican's drawing is so heavy. Later: lazy flags. Idea: give the GB runner the same per-game logs.
+  at her spot!), Klonoa 15.1 ms. 0.1.8 (same without PGO) measured: PGO gains only 1-2%, kept. **0.1.9 = PGO + drawing breakdown in the benchmark
+  log, built, waiting for her Kerorican log** (how-it-works.md section 9 "0.1.9"). Then speed up whichever drawing part is heavy. Later: lazy flags. Idea: give the GB runner the same per-game logs.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

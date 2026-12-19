@@ -1431,11 +1431,29 @@ out whether the o3ds top LCD accepts a faster refresh, ahead of a 75 Hz mode (re
 the whole time, but the log has no "switched to" line: no faster rate was ever applied. Most likely the rate
 picker didn't react (D-pad only). Nothing about the LCD learned yet.
 
-### 0.2.3: screen test fixes (built 2026-12-19)
+### 0.2.3: screen test fixes (tested 2026-12-19)
 
 - The rate picker takes the D-pad, the circle pad, or L / R, and shows `< rate >`.
 - Every key press in the test is logged; on each switch the log gets the `GSPGPU_WriteHWRegs` result and the
   registers read back (0x00, 0x04, 0x14, 0x1C, 0x60), so a write the system refuses shows up.
+
+**0.2.3 result: the o3ds top LCD runs faster.** Every write returned 0 and read back as intended (75.4 Hz:
+0x00 `165` = 357, 0x04 `74`, 0x14 `72`, 0x1C `1680164`, 0x60 `1640074`; 65 Hz: 0x00 `19e` = 414). Average of the
+per-second counts (each second alternates by one refresh, e.g. 74.8 / 75.8):
+
+| mode | horizontal total | expected | measured |
+|---|---|---|---|
+| normal | 450 | 59.83 | 59.83 |
+| 65 Hz | 414 | 65.03 | 65.02 |
+| 70 Hz | 385 | 69.93 | 69.80 |
+| 75.4 Hz | 357 | 75.42 | 75.33 |
+
+- Refresh follows pixel clock / (H x 413) as predicted (pixel clock ~11.12 MHz). 357 gives ~75.4 Hz, 0.1-0.2%
+  under the WonderSwan's 75.47: small enough for the sound to absorb with a tiny resample.
+- Roxy: the red / green square "flickered more orange" at the faster rates (red and green swapping every
+  refresh blend to yellow-orange; faster swaps blend more). The picture otherwise looked normal to her
+  (no reported shift, cut-off or garbling). Kept for ~10 s at 75.4 Hz, switched back cleanly every time.
+- So a real 75 Hz mode is possible on her o3ds. It needs every WonderSwan frame drawn in 13.25 ms.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

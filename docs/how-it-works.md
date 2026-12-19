@@ -1019,7 +1019,7 @@ Better than 0.1.4 (Kerorican 35.1, Klonoa 38.6 pictures/s) and a little better t
 Still about 2-2.4 ms short of a new picture on every refresh (drawn + 0.26 x hidden must be under ~15.5 ms).
 Runs where she played different scenes are noisy to compare, so the next build adds a fixed benchmark.
 
-### 0.1.6: PGO record build + benchmark spot (built, waiting for Roxy's test)
+### 0.1.6: PGO record build + benchmark spot (tested 2026-12-19)
 
 **Profile recording (PGO), the same way as the GB runner.** `build.sh` has `CORE_PGO=off|record|use`;
 0.1.6 is `record` (the default for now). The core is compiled with `-fprofile-generate
@@ -1055,6 +1055,24 @@ crashes devkitARM's GCC 16.1 (we hit that with the GB runner).
 Plan: she saves a spot in a busy part of Kerorican and Klonoa (one each), plays a few minutes of each so the
 profile covers real gameplay, quits with START + SELECT, and sends `ws-pgo-profile.bin`. 0.1.7 = PGO use,
 compared with 0.1.6 and later builds on `bench-results.txt`. Later: lazy flags in the V30 core (big rewrite).
+
+**0.1.6 on her o3ds:** the recording worked. About 100 s of Klonoa and 95 s of Kerorican went into one
+profile (14 source files, 53,658 bytes). As expected, the counting made it very slow (60-90 ms frames in busy
+parts). She didn't save a benchmark spot in this build, and its numbers wouldn't be comparable anyway.
+
+### 0.1.7: PGO use build (built, waiting for Roxy's test)
+
+- `wsrunner/pgo/ws-pgo-profile.bin` is her 0.1.6 recording. `build.sh` now defaults to `CORE_PGO=use`: it
+  unpacks the recording into `.gcda` files next to the core's sources (`gcov-tool merge-stream`) and compiles
+  with `-O3 -fprofile-use -fprofile-partial-training`, LTO off.
+- Checked: no profile-mismatch warnings (the core and its patches are the same as in 0.1.6), and the V30 CPU
+  file (`v30mz.o`) now has its code in `.text.hot`, which GCC only does when it has a profile.
+- Test: save a benchmark spot (Y) in a busy part of each game, restart it, and send the logs plus
+  `bench-results.txt`. A comparison needs the same `bench.state` on a build without PGO, so a non-PGO build
+  (`CORE_PGO=off`, LTO on, the same settings as 0.1.5) may follow, made just for comparing. The real-play
+  numbers in the log ("new pictures a second") can also be compared with 0.1.5 (Kerorican 43.7, Klonoa 46.6).
+- If the core or its patches change, the profile no longer matches. Changed functions get no profile (GCC
+  warns), so make a new recording (`CORE_PGO=record`).
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

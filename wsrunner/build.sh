@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.1.6}"
+VERSION="${VERSION:-0.1.7}"
 # Optimisation level for the core. Its Makefile uses -O2 (plus -funroll-loops);
 # the GB runner's Gambatte ran best with -O3.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -19,7 +19,7 @@ CORE_LTO="${CORE_LTO:-1}"
 #          (see main.c pgo_write)
 #  use:    unpack wsrunner/pgo/ws-pgo-profile.bin (gcov-tool merge-stream) and let
 #          GCC lay out and inline the core for the paths actually played
-CORE_PGO="${CORE_PGO:-record}"
+CORE_PGO="${CORE_PGO:-use}" # 0.1.7: from the recording of Klonoa + Kerorican on her o3ds (0.1.6)
 # devkitARM's GCC 16.1 crashes with LTO + -fprofile-use (found with the GB runner),
 # so a "use" build is without LTO
 [ "$CORE_PGO" = use ] && [ "${ALLOW_LTO_PGO:-0}" != 1 ] && CORE_LTO=0

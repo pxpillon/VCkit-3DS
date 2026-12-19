@@ -1194,7 +1194,7 @@ either Kerorican changes something the picture depends on during most lines (cat
 plus the extra calls), or the cache-thrashing explanation is wrong. Not known yet: the log doesn't count
 catch-ups or say what caused them, and the V30 is only timed in hidden frames.
 
-### 0.1.11: measuring build for the 0.1.10 question (built, waiting for Roxy's test)
+### 0.1.11: measuring build for the 0.1.10 question (tested 2026-12-19)
 
 Same core as 0.1.10 (catch-up on). The benchmark now also logs:
 - **Catch-ups:** how many per drawn frame, how many lines each, and the 8 most common causes per drawn frame
@@ -1206,6 +1206,30 @@ Same core as 0.1.10 (catch-up on). The benchmark now also logs:
 
 What it decides: if the V30 takes ~10 ms more in drawn frames, the cache explanation holds, and the causes
 show what stops the lines from batching. If the V30 takes the same time in both, the 10 ms is somewhere else.
+
+**0.1.11 results:**
+
+| | Kerorican | Klonoa |
+|---|---|---|
+| V30 time, drawn frames (catch-up drawing left out) | **13.18 ms** | 4.78 ms |
+| V30 time, hidden frames | 4.19 ms | 5.26 ms |
+| catch-ups per drawn frame / lines each | **69.7 / 2.1** | 5.0 / 28.8 |
+| main causes | RAM writes to pages 0x41-0x4D (tile data, 0x4000-0x4DFF), ~3.3 each per frame | port 0x10 (BG X scroll, 4 a frame: a split screen), end of frame |
+| extra I-cache misses / stall cycles in a drawn frame | +44 k / +1.74 M (~6.5 ms) | +2.5 k / +0.04 M |
+| extra D-cache read misses / stall cycles | +8.3 k / +1.05 M (~3.9 ms) | +4.5 k / +0.72 M |
+
+- **Confirmed:** in Kerorican the V30 runs ~9 ms slower in drawn frames than in hidden ones, for the same work.
+  Drawing is pushing the CPU emulator's code (mostly) and data out of the caches. Klonoa's V30 doesn't slow down.
+- **Why catch-up didn't help Kerorican:** the game writes tile data all through the visible frame (pages
+  0x41-0x4D, ~70 times a frame), so the lines come in batches of ~2 and drawing still takes turns with the CPU.
+  In Klonoa catch-up batches fine (29 lines), but Klonoa never had the problem.
+- Code sizes (0.1.10 build): `wsScanline` 10.4 KB, `wsGetTile` 2 KB, sound 3 KB, `v30mz_execute_inner` 75 KB
+  (its hot part for one game is much smaller). The I-cache is 16 KB.
+
+Options considered next: drop catch-up (no gain, ~0.4 ms cost per frame); make the renderer's code smaller
+(gfx.c / tcache.c at -Os) so both fit better in the I-cache; or draw on the second CPU core (the o3ds
+syscore), which has its own L1 caches and would also run the drawing in parallel. That needs research first:
+the time limit on app threads on core 1, and how other 3DS emulators use it.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

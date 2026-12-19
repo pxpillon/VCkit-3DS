@@ -50,8 +50,9 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   hardware** (Kerorican 23.1 ms per refresh vs 21.4). 0.1.11 (measuring) confirmed: Kerorican's V30 is ~9 ms slower in drawn
   frames (cache eviction, mostly I-cache); catch-up can't batch because the game writes tile data all frame. 0.1.12 (catch-up removed, drawing at -Os): worse, -Os to be dropped.
   **New explanation: Kerorican has a 2-frame rhythm and the benchmark's drawn frames always land on its heavy half**
-  (how-it-works.md section 9 "0.1.12 results"). If confirmed, the real problem is V30 speed, not caches. **0.1.13 = two-pass benchmark (+ V30 instructions per frame),
-  waiting for her logs.** PC test tools:
+  (how-it-works.md section 9 "0.1.12 results"). If confirmed, the real problem is V30 speed, not caches. 0.1.13 (two-pass benchmark) **confirmed it**: heavy frames 9,698 V30
+  instructions, light 1,930. Kerorican real cost: V30 ~8.4 ms a frame + drawing 7.7 ms; ~17.4 of 16.72 ms per refresh.
+  Next: V30 speed (how-it-works.md section 9 "0.1.13 results"). PC test tools:
   `wsrunner/pctest/run.sh`.
   **Screen idea, after the speed work (Roxy agreed to do speed first):** a 75 Hz game on the 60 Hz 3DS screen judders even at
   full speed (every 4th refresh skips a frame). Options: research whether the 3DS LCD timing can be set to 75 Hz (unconfirmed;

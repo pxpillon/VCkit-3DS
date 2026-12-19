@@ -1270,7 +1270,7 @@ an assembly V30 core), and the cache work (catch-up, -Os, the second-core plan) 
 this game. To be confirmed by the next build (two benchmark passes with opposite order, V30 instructions counted
 per frame).
 
-### 0.1.13: two-pass benchmark (built, waiting for Roxy's test)
+### 0.1.13: two-pass benchmark (tested 2026-12-19)
 
 - Drawing code back to the core's normal level (`GFX_OPT` empty).
 - The benchmark runs two passes of 600 frames from the same `bench.state`. Pass 1 draws the odd frames, pass 2
@@ -1282,6 +1282,26 @@ per frame).
   explanation is confirmed.
 - `bench-results.txt` lines now say "2 passes:". Older single-pass lines for Kerorican are biased (drawn = the
   heavy half of the cycle); "per refresh" isn't comparable across that change.
+
+**0.1.13 results: the 2-frame rhythm is confirmed.**
+
+| Kerorican | drawn | hidden | V30 instructions drawn / hidden |
+|---|---|---|---|
+| pass 1 (drawn = odd frames) | 19.97 ms | 3.49 ms | 9,698 / 1,930 |
+| pass 2 (drawn = even frames) | 10.78 ms | 11.82 ms | 1,930 / 9,698 |
+| both passes | 15.37 ms | 7.66 ms | |
+
+- Kerorican alternates a heavy frame (~9,700 V30 instructions) and a light one (~1,900). The single-pass benchmark
+  always put the heavy frame on the drawn side.
+- Real cost of drawing in Kerorican: **7.72 ms** (layers 5.9 ms after removing the clock cost, hand-off 0.87,
+  the rest 0.96). V30: 8.61 / 8.28 ms per frame on average in drawn / hidden frames, so no cache slowdown worth
+  mentioning. The 0.1.9-0.1.12 explanation (drawing evicts the V30) was wrong; catch-up, -Os and the second-core
+  plan aimed at a problem Kerorican doesn't have.
+- **Per refresh: Kerorican ~17.4 ms of 16.72** (about 0.7 ms short on average; the heavy half of the cycle is
+  worse), Klonoa 14.99 ms (keeps up).
+- The heavy frame's extra ~7,800 V30 instructions cost ~8.3 ms, ~1.07 us (~290 ARM cycles) each. That's the
+  target: the V30 interpreter (flag work, lazy flags) and whatever the heavy frame does a lot of (block moves?
+  memory writes into tile RAM).
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

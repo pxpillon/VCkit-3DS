@@ -2,8 +2,8 @@
 
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
-Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6-0.1.10). App 0.7.3+14, VCkit Link 0.2.2,
-GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.10 (`wsrunner/`).
+Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6-0.1.11). App 0.7.3+14, VCkit Link 0.2.2,
+GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.11 (`wsrunner/`).
 
 ## Who and how
 
@@ -47,7 +47,8 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   at her spot!), Klonoa 15.1 ms. 0.1.8 (same without PGO) measured: PGO gains only 1-2%, kept. 0.1.9 (drawing breakdown) tested: at Kerorican's spot, 10 of the 17 ms
   of drawing is NOT drawing code but cache thrashing between the line renderer and the V30 (line-by-line alternation).
   0.1.10 = catch-up rendering (`core-patches/w-catchup.patch`, PC-checked identical on 500 test ROMs): **slower on
-  hardware** (Kerorican 23.1 ms per refresh vs 21.4). Cause unknown (how-it-works.md section 9 "0.1.10"). PC test tools:
+  hardware** (Kerorican 23.1 ms per refresh vs 21.4). **0.1.11 = measuring build (catch-up causes, V30 time in drawn frames),
+  waiting for her Kerorican log** (how-it-works.md section 9 "0.1.11"). PC test tools:
   `wsrunner/pctest/run.sh`.
   **Screen idea, after the speed work (Roxy agreed to do speed first):** a 75 Hz game on the 60 Hz 3DS screen judders even at
   full speed (every 4th refresh skips a frame). Options: research whether the 3DS LCD timing can be set to 75 Hz (unconfirmed;

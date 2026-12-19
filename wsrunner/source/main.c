@@ -110,6 +110,9 @@ extern unsigned vckit_cnt_snd_updates, vckit_cnt_snd_steps;
 extern unsigned vckit_cnt_mem_writes, vckit_cnt_mem_reads_slow, vckit_cnt_port_writes, vckit_cnt_port_reads;
 static int cpu_frames, hidden_count;
 static u64 cpu_frame_ticks;
+/* 0.1.11: catch-up rendering counts (w-catchup.patch + zz-measure.patch) */
+extern unsigned vckit_cu_calls, vckit_cu_lines, vckit_cu_by_port[256], vckit_cu_by_page[256], vckit_cu_by_other[4];
+extern unsigned long long vckit_cu_ticks;
 
 /* The ARM11's own hardware counters (CP15 performance monitor), read through
  * the kernel (svcControlPerformanceCounter; the CIA's exheader allows SVC
@@ -1887,6 +1890,12 @@ static bool bench_run(struct retro_game_info *gi)
     * their extra time is shown as the clock cost. */
    u64 samp_sum = 0, vid_sum = 0, tiles[2] = { 0, 0 };
    int samp_count = 0;
+   /* 0.1.11: in one drawn and one hidden frame of 4 (others than the layer
+    * samples) the V30 is timed (vckit_cpu_on: 3 clock reads per line),
+    * minus any drawing done inside it by catch-ups. Those frames are left
+    * out of the main averages too. */
+   u64 cpu_t[2] = { 0, 0 }, cpu_frame_t[2] = { 0, 0 };
+   int cpu_n[2] = { 0, 0 };
    u64 hw[4][2][3];       /* hardware counters: [pair][drawn / hidden][event 0, event 1, cycles] */
    int hw_frames[4][2];
    unsigned lines_bg, lines_fg, lines_spr, spr_visits;
@@ -1894,6 +1903,10 @@ static bool bench_run(struct retro_game_info *gi)
    memset(hw_frames, 0, sizeof(hw_frames));
    memset(vckit_lay_ticks, 0, sizeof(vckit_lay_ticks));
    vckit_cnt_lines_bg = vckit_cnt_lines_fg = vckit_cnt_lines_spr = vckit_cnt_spr_visits = 0;
+   vckit_cu_calls = vckit_cu_lines = 0;
+   memset(vckit_cu_by_port, 0, sizeof(vckit_cu_by_port));
+   memset(vckit_cu_by_page, 0, sizeof(vckit_cu_by_page));
+   memset(vckit_cu_by_other, 0, sizeof(vckit_cu_by_other));
 
    bench_path(p, sizeof(p), "bench.state");
    if (!(st = read_whole(p, &n)))
@@ -1911,6 +1924,8 @@ static bool bench_run(struct retro_game_info *gi)
    {
       int hidden = !(i & 1);
       int sampled = !hidden && ((i >> 1) & 3) == 0;
+      int cpu_sampled = ((i >> 1) & 3) == 2;
+      u64 c0 = vckit_cpu_ticks[0], cu0 = vckit_cu_ticks;
       int pair = i / (BENCH_FRAMES / 4);
       unsigned tiles0 = vckit_cnt_tile_decode;
       u64 t0, dt, pv0[3], pv1[3];
@@ -1930,6 +1945,7 @@ static bool bench_run(struct retro_game_info *gi)
       if (buf_status_cb)
          buf_status_cb(true, 50, hidden);
       vckit_lay_on = sampled;
+      vckit_cpu_on = cpu_sampled;
       bench_vid_ticks = 0;
       if (perf_ok)
          perf_read(pv0);
@@ -1945,7 +1961,15 @@ static bool bench_run(struct retro_game_info *gi)
          hw_frames[pair][hidden]++;
       }
       vckit_lay_on = 0;
+      vckit_cpu_on = 0;
       tiles[hidden] += vckit_cnt_tile_decode - tiles0;
+      if (cpu_sampled)
+      {
+         cpu_t[hidden] += (vckit_cpu_ticks[0] - c0) - (vckit_cu_ticks - cu0);
+         cpu_frame_t[hidden] += dt;
+         cpu_n[hidden]++;
+         continue;
+      }
       if (sampled)
       {
          samp_sum += dt;
@@ -1982,7 +2006,7 @@ static bool bench_run(struct retro_game_info *gi)
       /* 0.1.9: where a drawn frame's extra time goes */
       if (samp_count)
       {
-         int d = count[0] + samp_count; /* all drawn frames, for the per-frame counts */
+         int d = count[0] + samp_count + cpu_n[0]; /* all drawn frames, for the per-frame counts */
          double lay[4], lsum = 0, samp = samp_sum / TICKS_PER_MS / samp_count;
          double vid = vid_sum / TICKS_PER_MS / count[0];
          int k;
@@ -1997,6 +2021,39 @@ static bool bench_run(struct retro_game_info *gi)
                "sprite rows drawn %.0f; tile rows decoded %.1f per drawn frame, %.1f per hidden frame",
                (double)lines_bg / d, (double)lines_fg / d, (double)lines_spr / d, (double)spr_visits / d,
                (double)tiles[0] / d, count[1] ? (double)tiles[1] / count[1] : 0);
+      }
+      if (cpu_n[0] && cpu_n[1])
+         dlog("benchmark V30 CPU (timed frames, drawing inside it left out): drawn frames %.2f ms, hidden frames %.2f ms "
+               "(%d / %d frames; those frames took %.2f / %.2f ms in all)",
+               cpu_t[0] / TICKS_PER_MS / cpu_n[0], cpu_t[1] / TICKS_PER_MS / cpu_n[1], cpu_n[0], cpu_n[1],
+               cpu_frame_t[0] / TICKS_PER_MS / cpu_n[0], cpu_frame_t[1] / TICKS_PER_MS / cpu_n[1]);
+      {
+         /* catch-ups: how often, how many lines each, and the most common causes */
+         int d = count[0] + samp_count + cpu_n[0], k, top;
+         char why[300];
+         size_t w = 0;
+         static const char *other[4] = { "end of frame", "palette RAM", "state save", "?" };
+         why[0] = 0;
+         for (top = 0; top < 8; top++)
+         {
+            unsigned best = 0;
+            int bk = -1;
+            for (k = 0; k < 256 + 256 + 4; k++)
+            {
+               unsigned v = k < 256 ? vckit_cu_by_port[k] : k < 512 ? vckit_cu_by_page[k - 256] : vckit_cu_by_other[k - 512];
+               if (v > best) { best = v; bk = k; }
+            }
+            if (bk < 0 || w >= sizeof(why) - 40)
+               break;
+            if (bk < 256)
+               w += snprintf(why + w, sizeof(why) - w, "%sport 0x%02X %.1f", w ? ", " : "", bk, (double)best / d), vckit_cu_by_port[bk] = 0;
+            else if (bk < 512)
+               w += snprintf(why + w, sizeof(why) - w, "%sRAM 0x%02X00 %.1f", w ? ", " : "", bk - 256, (double)best / d), vckit_cu_by_page[bk - 256] = 0;
+            else
+               w += snprintf(why + w, sizeof(why) - w, "%s%s %.1f", w ? ", " : "", other[bk - 512], (double)best / d), vckit_cu_by_other[bk - 512] = 0;
+         }
+         dlog("benchmark catch-ups: %.1f per drawn frame, %.1f lines each; causes per drawn frame: %s",
+               (double)vckit_cu_calls / d, vckit_cu_calls ? (double)vckit_cu_lines / vckit_cu_calls : 0, why);
       }
       if (perf_ok)
       {

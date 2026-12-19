@@ -1194,6 +1194,19 @@ either Kerorican changes something the picture depends on during most lines (cat
 plus the extra calls), or the cache-thrashing explanation is wrong. Not known yet: the log doesn't count
 catch-ups or say what caused them, and the V30 is only timed in hidden frames.
 
+### 0.1.11: measuring build for the 0.1.10 question (built, waiting for Roxy's test)
+
+Same core as 0.1.10 (catch-up on). The benchmark now also logs:
+- **Catch-ups:** how many per drawn frame, how many lines each, and the 8 most common causes per drawn frame
+  (a port number, a RAM page, end of frame, palette RAM). zz-measure.patch sets `vckit_cu_cause` at each call
+  site and `vckit_gfx_catchup` counts it.
+- **The V30 timed in drawn frames as well as hidden ones:** in one drawn and one hidden frame of 4
+  (`vckit_cpu_on`, 3 clock reads per line). Drawing done inside the V30's time by a catch-up is timed separately
+  (`vckit_cu_ticks`) and subtracted. These frames are also left out of the main averages.
+
+What it decides: if the V30 takes ~10 ms more in drawn frames, the cache explanation holds, and the causes
+show what stops the lines from batching. If the V30 takes the same time in both, the 10 ms is somewhere else.
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

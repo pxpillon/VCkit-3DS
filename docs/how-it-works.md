@@ -1426,6 +1426,17 @@ out whether the o3ds top LCD accepts a faster refresh, ahead of a 75 Hz mode (re
 - Top screen pattern: a bar moving 4 pixels per refresh (smooth = every refresh shown), a square that swaps
   red / green every refresh, and blue marks on the left and right edges (a shifted or cut picture shows there).
 
+**0.2.2 result:** the registers read back exactly as expected (`1c2 d1 1c1 1c1 0 cf d1 1c501c1 ...`, 0x60
+`1c100d1`; vertical total `19d` = 413), so the o3ds top screen uses the fastboot3DS values. Measured 59.81-59.87
+the whole time, but the log has no "switched to" line: no faster rate was ever applied. Most likely the rate
+picker didn't react (D-pad only). Nothing about the LCD learned yet.
+
+### 0.2.3: screen test fixes (built 2026-12-19)
+
+- The rate picker takes the D-pad, the circle pad, or L / R, and shows `< rate >`.
+- Every key press in the test is logged; on each switch the log gets the `GSPGPU_WriteHWRegs` result and the
+  registers read back (0x00, 0x04, 0x14, 0x1C, 0x60), so a write the system refuses shows up.
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

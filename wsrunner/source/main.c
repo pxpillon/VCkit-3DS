@@ -1595,6 +1595,13 @@ static u32 st_shift(u32 v, u32 d)   /* moves each 16-bit position down by d (0 s
    return hi << 16 | lo;
 }
 
+static Result st_res;   /* 0.2.3: first failing GSPGPU_WriteHWRegs result, logged */
+static void st_write(u32 reg, const u32 *d, u8 n)
+{
+   Result r = GSPGPU_WriteHWRegs(reg, d, n);
+   if (R_FAILED(r) && !R_FAILED(st_res)) st_res = r;
+}
+
 static void st_apply(int m)
 {
    u32 h[8], disp, d = 450 - st_modes[m].htotal;
@@ -1602,9 +1609,9 @@ static void st_apply(int m)
    if (m == 0)
    {
       if (!st_changed) return;
-      GSPGPU_WriteHWRegs(PDC0_REGS, &st_orig[0], 4);          /* total first (growing) */
-      GSPGPU_WriteHWRegs(PDC0_REGS + 4, &st_orig[1], 7 * 4);
-      GSPGPU_WriteHWRegs(PDC0_REGS + 0x60, &st_orig[24], 4);
+      st_write(PDC0_REGS, &st_orig[0], 4);          /* total first (growing) */
+      st_write(PDC0_REGS + 4, &st_orig[1], 7 * 4);
+      st_write(PDC0_REGS + 0x60, &st_orig[24], 4);
       st_changed = false;
       return;
    }
@@ -1613,9 +1620,9 @@ static void st_apply(int m)
    disp = st_shift(st_orig[24], d);
    if (st_changed)   /* from another faster mode: back to normal first */
       st_apply(0);
-   GSPGPU_WriteHWRegs(PDC0_REGS + 4, &h[1], 7 * 4);           /* positions first (shrinking) */
-   GSPGPU_WriteHWRegs(PDC0_REGS + 0x60, &disp, 4);
-   GSPGPU_WriteHWRegs(PDC0_REGS, &h[0], 4);
+   st_write(PDC0_REGS + 4, &h[1], 7 * 4);           /* positions first (shrinking) */
+   st_write(PDC0_REGS + 0x60, &disp, 4);
+   st_write(PDC0_REGS, &h[0], 4);
    st_changed = true;
 }
 
@@ -1663,15 +1670,23 @@ static void screen_test(void)
 
       hidScanInput();
       down = hidKeysDown();
+      if (down) dlog("screen test: keys %08lx", (unsigned long)down);
       if (down & KEY_B) break;
-      if (ok && (down & KEY_DRIGHT)) sel = (sel + 1) % ST_MODES;
-      if (ok && (down & KEY_DLEFT))  sel = (sel + ST_MODES - 1) % ST_MODES;
+      /* 0.2.3: D-pad, circle pad, or L / R (0.2.2 took the D-pad only) */
+      if (ok && (down & (KEY_RIGHT | KEY_R))) sel = (sel + 1) % ST_MODES;
+      if (ok && (down & (KEY_LEFT | KEY_L)))  sel = (sel + ST_MODES - 1) % ST_MODES;
       if (ok && (down & KEY_A))
       {
          if (sel != applied)
          {
+            u32 back[ST_WORDS];
+            st_res = 0;
             st_apply(sel);
             applied = sel;
+            GSPGPU_ReadHWRegs(PDC0_REGS, back, sizeof(back));
+            dlog("screen test: write result %08lx; read back 0x00 %lx 0x04 %lx 0x14 %lx 0x1C %lx 0x60 %lx",
+                  (unsigned long)st_res, (unsigned long)back[0], (unsigned long)back[1],
+                  (unsigned long)back[5], (unsigned long)back[7], (unsigned long)back[24]);
             keep = sel == 0;
             applied_at = osGetTime();
             m_t0 = now; m_f0 = C3D_FrameCounter(0); hz = 0.0f;
@@ -1704,7 +1719,7 @@ static void screen_test(void)
       C2D_TextBufClear(buf);
       snprintf(l1, sizeof(l1), "Screen test. Now: %s", st_modes[applied].name);
       snprintf(l2, sizeof(l2), "Measured: %.2f refreshes per second", hz);
-      snprintf(l3, sizeof(l3), "Left / Right: %s", st_modes[sel].name);
+      snprintf(l3, sizeof(l3), "< %s >   (Left / Right or L / R)", st_modes[sel].name);
       if (applied && !keep)
          snprintf(l4, sizeof(l4), "A: keep it (switches back in %d s)",
                10 - (int)((osGetTime() - applied_at) / 1000));

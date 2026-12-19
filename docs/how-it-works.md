@@ -1713,3 +1713,21 @@ saves a lookup each time). The tile-cache module's memory went from about 1.1 MB
   -90 degrees. That's the same turn the old pixel copy did: the picture's top row becomes its left
   column. This works the same with every filter (the sharp bilinear pre-scale is done unturned).
 - **To confirm on the console:** a vertical game must look the right way up and not mirrored.
+
+**0.2.11 result (tested 2026-12-19):** Silversword's picture hand-off went from 7.21 to 0.86 ms, and
+its drawn frame from 33.85 to 27.17 ms. Kerorican was at 15.17 ms per refresh (its best). Silversword
+is still at about half speed: its V30 alone takes ~19 ms a frame.
+
+### 0.2.12 (side branch, built 2026-12-19): first step of the compact V30 loop
+- `zzzz-alu.patch`: the 48 arithmetic/logic instructions (ADD, OR, ADC, SBB, AND, SUB, XOR, CMP, each in
+  6 operand forms) are one block of code instead of 48 copies. Bits 3-5 of the opcode pick the
+  operation and bits 0-2 the operand form. Each piece is the original macro, in the original order.
+  PC check: 0 of 500.
+- The main loop only went from 38.6 to 36.7 KB, less than expected. Measuring the loop's machine code
+  per opcode (from the jump table in `.text.hot`) showed why: each handler is only 120-300 bytes, but
+  memory access is spread everywhere. There are about 230 inline read sites (each a page-table lookup
+  plus a fallback call) and about 190 write calls. That repeated memory code, not the handlers, is
+  most of the loop, so it's the next thing to shrink.
+- A caution from 0.2.8-0.2.10: changes that should make no difference (one write call instead of two)
+  moved the V30 time by ~5%. Where code lands in the instruction cache matters as much as its size,
+  so every step has to be measured on the console.

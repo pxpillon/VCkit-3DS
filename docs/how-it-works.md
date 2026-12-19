@@ -1637,3 +1637,33 @@ V30 memory access:
 
 Sizes: the main V30 loop is 39.9 KB (38.6 in 0.2.7; the inline 16-bit read costs a little space but
 saves a lookup each time). The tile-cache module's memory went from about 1.1 MB to 132 KB.
+
+**0.2.8 result (tested 2026-12-19, benchmark vs 0.2.7):**
+
+| | 0.2.7 | 0.2.8 |
+|---|---|---|
+| Klonoa, drawn frame | 13.89 ms | **12.41 ms** |
+| Klonoa, drawing part | 9.52 ms | **7.84 ms** |
+| Klonoa, per refresh at 75 Hz (13.26 budget) | 13.90 | **12.42: fits** |
+| Kerorican, drawing part | 7.79 ms | **7.50 ms** |
+| V30 time (Kerorican / Klonoa) | 6.98 / 4.13 ms | 7.48 / 4.37 ms (worse) |
+| Kerorican, per refresh | 15.50 ms | 15.74 ms |
+
+- The drawing changes worked: 18% less drawing time in Klonoa, 4% in Kerorican. In the benchmark,
+  Klonoa now fits the 75 Hz budget.
+- The V30 got about 6-7% slower, with more instruction cache misses (Kerorican hidden frames 4118 ->
+  5217). The likely cause is the inline 16-bit read, which made the loop 1.2 KB bigger. That's the
+  same lesson as 0.2.7: the loop's size matters more than saving a lookup.
+- Also in the log: HOME was pressed while the game was loading, so the 75 Hz switch ran while the app
+  was going to the background. The write failed with `d8202a06` (the GPU belongs to the HOME menu
+  then), the mode was still marked on, and the check afterwards couldn't read the screen and said
+  "NO". Nothing was actually changed on the screen.
+
+### 0.2.9 (side branch, built 2026-12-19)
+- **16-bit read back to two plain reads** (the 0.2.6 code). The 16-bit write stays one call. Loop:
+  39.2 KB. If the V30 time goes back to 0.2.7's, the read was the cause.
+- **75 Hz safety:** `hz75_set` doesn't switch while the app is closing or in the background
+  (`aptShouldClose()` / `!aptIsActive()`). If the screen doesn't take the write, it stays at 60 Hz and
+  isn't marked on. `st_state()` tells "couldn't read" (no GPU access) apart from "not normal", so
+  the log doesn't report a false "NO".
+- PC check: 0 of 500.

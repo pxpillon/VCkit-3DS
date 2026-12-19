@@ -235,7 +235,7 @@ index 049ce1d..38f931d 100644
           }	
        }
 diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
-index e1ef8f4..5d6645e 100644
+index e1ef8f4..426bfb2 100644
 --- a/mednafen/wswan/v30mz.c
 +++ b/mednafen/wswan/v30mz.c
 @@ -129,7 +129,7 @@ typedef enum
@@ -314,24 +314,17 @@ index e1ef8f4..5d6645e 100644
  static INLINE uint8 cpu_readport(uint32 port)
  {
     return vckit_fast_mem ? WSwan_readport(port) : cpu_readport_p(port);
-@@ -435,9 +458,16 @@ static INLINE void cpu_writeport(uint32 port, uint8 V)
+@@ -435,6 +458,10 @@ static INLINE void cpu_writeport(uint32 port, uint8 V)
  
  #define PhysRead8(addr) cpu_readmem20(addr)
  
-+/* zzz-small.patch (0.2.8): one table lookup for both bytes when they are in
-+ * the same 64 KB page (all but offset 0xFFFF); otherwise two reads as before */
++/* zzz-small.patch: 0.2.8 read both bytes of a word with one table lookup
++ * here, but that made every word read bigger, the loop grew 1.2 KB and the
++ * V30 got ~7% slower (more instruction cache misses), so it's back to two
++ * plain reads */
  static INLINE uint16 PhysRead16(uint32 addr)
  {
-- uint16 ret = cpu_readmem20(addr);
-+ const uint8 *page = vckit_rom_page[(addr >> 16) & 0xF];
-+ uint32 o = addr & 0xFFFF;
-+ uint16 ret;
-+ if(__builtin_expect(page != NULL && o != 0xFFFF, 1))
-+  return page[o] | (page[o + 1] << 8);
-+ ret = cpu_readmem20(addr);
-  ret |= cpu_readmem20(addr + 1) << 8;
-  return ret;
- }
+  uint16 ret = cpu_readmem20(addr);
 diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
 index 96603f1..b2d6cf4 100644
 --- a/mednafen/wswan/wswan-memory.c

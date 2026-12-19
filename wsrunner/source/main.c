@@ -1624,21 +1624,26 @@ static void st_write(u32 reg, const u32 *d, u8 n)
  * normal, at app start (in case an earlier run crashed at 75 Hz) and at app
  * exit while the GPU service is still open (the ONEXIT hook runs after
  * gfxExit, too late to write). */
-static bool st_is_default(void)
+/* 0.2.9: -1 = couldn't read (no GPU access: the app is being suspended or
+ * closed; the screen belongs to the HOME menu then), 0 = not normal, 1 = normal */
+static int st_state(void)
 {
    u32 r[ST_WORDS];
    int i;
-   if (R_FAILED(GSPGPU_ReadHWRegs(PDC0_REGS, r, sizeof(r)))) return false;
+   if (R_FAILED(GSPGPU_ReadHWRegs(PDC0_REGS, r, sizeof(r)))) return -1;
    for (i = 0; i < 8; i++)
-      if (r[i] != st_expect_h[i]) return false;
+      if (r[i] != st_expect_h[i]) return 0;
    return r[24] == (449u << 16 | 209);
 }
 
-static int st_force_default(void)      /* 0: was normal, 1: reset, -1: failed */
+static bool st_is_default(void) { return st_state() == 1; }
+
+static int st_force_default(void)      /* 0: was normal, 1: reset, -1: failed, -2: no access */
 {
    u32 disp = 449u << 16 | 209;
-   int t;
-   if (st_is_default()) return 0;
+   int t, st = st_state();
+   if (st == 1) return 0;
+   if (st < 0) return -2;   /* 0.2.9: nothing we could write would take either */
    for (t = 0; t < 3; t++)
    {
       st_write(PDC0_REGS, &st_expect_h[0], 4);        /* total first (growing) */
@@ -1655,8 +1660,11 @@ static void st_apply(int m)
    int i;
    if (m == 0)
    {
-      if (st_force_default() < 0)
+      int r = st_force_default();
+      if (r == -1)
          dlog("screen timing: couldn't put the top screen back to normal (result %08lx)", (unsigned long)st_res);
+      else if (r == -2)
+         dlog("screen timing: no GPU access right now (app suspended or closing); nothing to undo");
       st_changed = false;
       return;
    }
@@ -1708,6 +1716,14 @@ static void hz75_set(bool on)
 {
    if (on && !hz75_active)
    {
+      /* 0.2.9: not while the app is closing or in the background: the GPU
+       * isn't ours then (Roxy's 0.2.8 log: HOME pressed during loading, the
+       * write failed with d8202a06 and the mode was still marked on) */
+      if (aptShouldClose() || !aptIsActive())
+      {
+         dlog("75 Hz mode: not now (app closing or in the background)");
+         return;
+      }
       if (!st_read_check())
       {
          dlog("75 Hz mode: the screen's timing isn't the known one; staying at 60 Hz");
@@ -1716,6 +1732,12 @@ static void hz75_set(bool on)
       }
       st_res = 0;
       st_apply(HZ75_MODE);
+      if (R_FAILED(st_res))
+      {
+         dlog("75 Hz mode: the screen didn't take it (write result %08lx); staying at 60 Hz", (unsigned long)st_res);
+         st_apply(0);
+         return;
+      }
       hz75_active = true;
       screen_hz = SCREEN_HZ_60 * 450.0f / (float)st_modes[HZ75_MODE].htotal;
       dlog("75 Hz mode: top screen on (horizontal total %lu, %.2f Hz expected, write result %08lx)",
@@ -1728,7 +1750,11 @@ static void hz75_set(bool on)
       hz75_active = false;
       screen_hz = SCREEN_HZ_60;
       if (was)
-         dlog("75 Hz mode: top screen back to normal (checked: %s)", st_is_default() ? "yes" : "NO");
+      {
+         int st = st_state();
+         dlog("75 Hz mode: top screen back to normal (checked: %s)",
+               st > 0 ? "yes" : st == 0 ? "NO" : "couldn't read, app closing");
+      }
    }
    refresh_last = 0;    /* pacing: start counting refreshes again */
    frames_due = 0.0;

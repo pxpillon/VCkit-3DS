@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.1.11}"
+VERSION="${VERSION:-0.1.12}"
 # Optimisation level for the core. Its Makefile uses -O2 (plus -funroll-loops);
 # the GB runner's Gambatte ran best with -O3.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -13,6 +13,12 @@ CORE_OPT="${CORE_OPT:-O3}"
 # memory and I/O functions in other files for every access; LTO lets GCC
 # inline them across files.
 CORE_LTO="${CORE_LTO:-1}"
+# 0.1.12: optimisation level for the drawing code only (gfx.c: the line renderer,
+# tcache.c: tile decoding). 0.1.11 showed that drawing a frame pushes the V30 CPU
+# emulator out of the old 3DS's 16 KB instruction cache (Kerorican's V30 ran ~9 ms
+# slower in drawn frames). Os makes the renderer's code smaller so both fit better.
+# Empty = the same level as the rest of the core.
+GFX_OPT="${GFX_OPT-Os}"
 # 0.1.6: profile-guided optimisation for the core, like the GB runner. off | record | use.
 #  record: the core counts every branch and loop while played and the runner
 #          saves the counts to sdmc:/3ds/vckit/ws-pgo-profile.bin when a game stops
@@ -35,7 +41,8 @@ if [ ! -d "$WORK/ws" ]; then
   git -C "$WORK/ws" checkout -q FETCH_HEAD
 fi
 git -C "$WORK/ws" reset -q --hard
-# VCkit patches (wsrunner/core-patches/*.patch, in name order): fast-memory, render, timing, v30-speed, w-catchup, zz-measure
+# VCkit patches (wsrunner/core-patches/*.patch, in name order): fast-memory, render, timing, v30-speed, zz-measure
+# (0.1.10-0.1.11 also had w-catchup: catch-up rendering, removed in 0.1.12, no gain; see how-it-works.md)
 for p in "$HERE"/core-patches/*.patch; do [ -f "$p" ] && git -C "$WORK/ws" apply "$p"; done
 # -O2 -> CORE_OPT
 sed -i "s/^   FLAGS += -O2 -DNDEBUG/   FLAGS += -$CORE_OPT -DNDEBUG/" "$WORK/ws/Makefile"
@@ -46,6 +53,10 @@ if [ "$CORE_LTO" = 1 ]; then
   sed -i 's|^   AR = $(DEVKITARM)/bin/arm-none-eabi-ar$(EXE_EXT)$|   AR = $(DEVKITARM)/bin/arm-none-eabi-gcc-ar$(EXE_EXT)|' "$WORK/ws/Makefile"
   grep -q -- "-mword-relocations -flto" "$WORK/ws/Makefile"
   grep -q "arm-none-eabi-gcc-ar" "$WORK/ws/Makefile"
+fi
+if [ -n "$GFX_OPT" ]; then
+  # a target-specific CFLAGS comes last on the command line, so it wins over -O3 / -funroll-loops
+  printf '\nmednafen/wswan/gfx.o mednafen/wswan/tcache.o: CFLAGS += -%s -fno-unroll-loops\n' "$GFX_OPT" >> "$WORK/ws/Makefile"
 fi
 PGO_FLAGS=""
 case "$CORE_PGO" in
@@ -71,7 +82,7 @@ cp -r "$WORK/ws/libretro-common" "$HERE/core/"
 
 # 2. The runner
 docker run --rm -v "$HERE/..":/src devkitpro/devkitarm:latest \
-  sh -c "cd /src/wsrunner && make clean >/dev/null && make CORE_OPT=$CORE_OPT CORE_LTO=$CORE_LTO CORE_PGO=$CORE_PGO VCKIT_VERSION=$VERSION PGO_USE_FLAGS='$PGO_FLAGS'"
+  sh -c "cd /src/wsrunner && make clean >/dev/null && make CORE_OPT=$CORE_OPT CORE_LTO=$CORE_LTO CORE_PGO=$CORE_PGO GFX_OPT=$GFX_OPT VCKIT_VERSION=$VERSION PGO_USE_FLAGS='$PGO_FLAGS'"
 
 # 3. The CIA (icon and banner: the GB runner's for now)
 A="$HERE/../runner/assets"

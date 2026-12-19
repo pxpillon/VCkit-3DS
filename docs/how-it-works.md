@@ -1231,6 +1231,18 @@ Options considered next: drop catch-up (no gain, ~0.4 ms cost per frame); make t
 syscore), which has its own L1 caches and would also run the drawing in parallel. That needs research first:
 the time limit on app threads on core 1, and how other 3DS emulators use it.
 
+### 0.1.12: catch-up removed, drawing code built for size (built, waiting for Roxy's test)
+
+- `core-patches/w-catchup.patch` removed (no gain on hardware, ~0.4 ms per frame cost); zz-measure.patch is back to
+  its 0.1.9 form. With the core the same as 0.1.9 again, the 0.1.6 PGO profile fully matches (no warnings).
+- `GFX_OPT=Os` (build.sh): gfx.c (the line renderer) and tcache.c (tile decoding) are compiled with `-Os
+  -fno-unroll-loops`. build.sh appends a target-specific `CFLAGS +=` to the core's Makefile, which comes last on
+  the command line and so beats `-O3 -funroll-loops`. `wsScanline` shrinks from 10.4 KB to 3.0 KB, `wsGetTile`
+  from 2.0 to 1.8 KB. The idea: the renderer evicts less of the V30 from the 16 KB I-cache. The drawing itself
+  may get a little slower.
+- The benchmark keeps the 0.1.11 V30 timing (drawn vs hidden frames), and the build line in the log and
+  `bench-results.txt` says "(drawing code -Os)".
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

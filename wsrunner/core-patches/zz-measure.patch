@@ -1,81 +1,8 @@
 diff --git a/mednafen/wswan/gfx.c b/mednafen/wswan/gfx.c
-index 9e5fe2d..f12d569 100644
+index 1c66d5b..eca8c1f 100644
 --- a/mednafen/wswan/gfx.c
 +++ b/mednafen/wswan/gfx.c
-@@ -124,17 +124,39 @@ static void vckit_draw_line(MDFN_Surface *surface)
-    }
- }
- 
-+/* measure.patch (0.1.11): how often catch-ups run and why, for the
-+ * benchmark log. Cause: 0x000-0x0FF a port, 0x100-0x1FF a RAM page,
-+ * 0x200 end of the visible frame, 0x201 palette RAM, 0x202 state save.
-+ * vckit_cu_ticks: time spent drawing inside the V30's timed part (the
-+ * benchmark subtracts it from the CPU time). */
-+extern unsigned long long (*vckit_prof_clock)(void);
-+int vckit_cu_cause;
-+unsigned vckit_cu_calls, vckit_cu_lines, vckit_cu_by_port[256], vckit_cu_by_page[256], vckit_cu_by_other[4];
-+unsigned long long vckit_cu_ticks;
-+extern int vckit_cpu_on;
-+
- void vckit_gfx_catchup(void)
- {
-    uint8 line_now = wsLine;
-    int i, n = vckit_pend_n;
-+   unsigned long long t0 = vckit_cpu_on ? vckit_prof_clock() : 0;
-    vckit_pend_n = 0;
-+   vckit_cu_calls++;
-+   vckit_cu_lines += n;
-+   if(vckit_cu_cause < 0x100)
-+      vckit_cu_by_port[vckit_cu_cause]++;
-+   else if(vckit_cu_cause < 0x200)
-+      vckit_cu_by_page[vckit_cu_cause & 0xFF]++;
-+   else
-+      vckit_cu_by_other[(vckit_cu_cause - 0x200) & 3]++;
-    for(i = 0; i < n; i++)
-    {
-       wsLine = vckit_pend_first + i;
-       vckit_draw_line(vckit_pend_surf);
-    }
-    wsLine = line_now;
-+   if(vckit_cpu_on)
-+      vckit_cu_ticks += vckit_prof_clock() - t0;
- }
- 
- void WSwan_GfxInit(void)
-@@ -146,7 +168,10 @@ void WSwan_GfxInit(void)
- void WSwan_GfxWSCPaletteRAMWrite(uint32 ws_offset, uint8 data)
- {
-    if(vckit_pend_n)
-+   {
-+      vckit_cu_cause = 0x201;
-       vckit_gfx_catchup(); /* normally already done by the RAM write */
-+   }
-    ws_offset=(ws_offset&0xfffe)-0xfe00;
-    wsCols[(ws_offset>>1)>>4][(ws_offset>>1)&15] = wsRAM[ws_offset+0xfe00] | ((wsRAM[ws_offset+0xfe01]&0x0f) << 8);
-    vckit_col_dirty = true;
-@@ -155,7 +180,10 @@ void WSwan_GfxWSCPaletteRAMWrite(uint32 ws_offset, uint8 data)
- void WSwan_GfxWrite(uint32 A, uint8 V)
- {
-    if(vckit_pend_n && VCKIT_VIDEO_PORT(A))
-+   {
-+      vckit_cu_cause = A;
-       vckit_gfx_catchup();
-+   }
-    if(A >= 0x1C && A <= 0x1F)
-    {
-       wsColors[(A - 0x1C) * 2 + 0] = 0xF - (V & 0xf);
-@@ -288,7 +316,10 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
-    else if(wsLine == 144)
-    {
-       if(vckit_pend_n)
-+      {
-+         vckit_cu_cause = 0x200;
-          vckit_gfx_catchup(); /* the rest of the frame, before the sprite table flips */
-+      }
-       FrameWhichActive = !FrameWhichActive;
-       ret = true;
-       WSwan_Interrupt(WSINT_VBLANK);
-@@ -418,9 +449,19 @@ static INLINE bool vckit_row_empty(const uint8 *r)
+@@ -352,9 +352,19 @@ static INLINE bool vckit_row_empty(const uint8 *r)
   * 4-byte aligned: linear memory, 224 pixels a row) */
  typedef uint32 __attribute__((may_alias, aligned(4))) vckit_u32a;
  
@@ -95,7 +22,7 @@ index 9e5fe2d..f12d569 100644
     uint32		start_tile_n,map_a,startindex,adrbuf,b1,b2,j,t,l;
     uint8		b_bg[256];
     uint8		b_bg_pal[256];
-@@ -447,6 +488,7 @@ void wsScanline(uint16 *target, int depth)
+@@ -381,6 +391,7 @@ void wsScanline(uint16 *target, int depth)
  
     if((DispControl & 0x01) && (LayerEnabled & 0x01)) /*BG layer*/
     {
@@ -103,7 +30,7 @@ index 9e5fe2d..f12d569 100644
        for(t=0;t<29;t++)
        {
           uint32 palette, w0, w1;
-@@ -507,11 +549,13 @@ next_bg_tile:
+@@ -441,11 +452,13 @@ next_bg_tile:
           startindex=(startindex + 1)&31;
        } /* end for(t = 0 ... */
     } /* End BG layer drawing */
@@ -117,7 +44,7 @@ index 9e5fe2d..f12d569 100644
  
        if(windowtype)
        {
-@@ -603,12 +647,14 @@ next_fg_tile:
+@@ -537,12 +550,14 @@ next_fg_tile:
        } /* end for(t = 0 ... */
  
     } /* end FG drawing */
@@ -132,7 +59,7 @@ index 9e5fe2d..f12d569 100644
  
        if(sprwin)
        {
-@@ -640,6 +686,7 @@ next_fg_tile:
+@@ -574,6 +589,7 @@ next_fg_tile:
              if(xs >= 249) xs -= 256;
              if(xs >= 224)
                 continue;
@@ -140,7 +67,7 @@ index 9e5fe2d..f12d569 100644
  
              ts = SpriteTable[FrameWhichActive][h][0];
              as = SpriteTable[FrameWhichActive][h][1];
-@@ -682,6 +729,7 @@ next_fg_tile:
+@@ -616,6 +632,7 @@ next_fg_tile:
        }
  
     }	/* End sprite drawing */
@@ -148,39 +75,13 @@ index 9e5fe2d..f12d569 100644
  
     if(wsVMode)
     {
-@@ -725,6 +773,7 @@ next_fg_tile:
+@@ -659,6 +676,7 @@ next_fg_tile:
           } break;
        }
     }
 +   VCKIT_MARK(3);
  }
  
- 
-@@ -829,7 +878,10 @@ int WSwan_GfxStateAction(StateMem *sm, int load, int data_only)
-    };
- 
-    if(!load && vckit_pend_n)
--      vckit_gfx_catchup(); /* (states are made between frames, so normally none owed) */
-+   {
-+      vckit_cu_cause = 0x202;
-+      vckit_gfx_catchup();
-+   } /* (states are made between frames, so normally none owed) */
-    if(!MDFNSS_StateAction(sm, load, data_only, StateRegs, "GFX", false))
-       return(0);
- 
-diff --git a/mednafen/wswan/gfx.h b/mednafen/wswan/gfx.h
-index 3a61032..b6c0cfd 100644
---- a/mednafen/wswan/gfx.h
-+++ b/mednafen/wswan/gfx.h
-@@ -33,7 +33,8 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip);
- extern uint8 vckit_vid_page[256];
- extern int vckit_pend_n;
- void vckit_gfx_catchup(void);
--#define VCKIT_VIDEO_WRITE(offset) do { if (vckit_pend_n && vckit_vid_page[((offset) >> 8) & 0xFF]) vckit_gfx_catchup(); } while (0)
-+extern int vckit_cu_cause; /* measure.patch: why the last catch-up ran */
-+#define VCKIT_VIDEO_WRITE(offset) do { if (vckit_pend_n && vckit_vid_page[((offset) >> 8) & 0xFF]) { vckit_cu_cause = 0x100 | (((offset) >> 8) & 0xFF); vckit_gfx_catchup(); } } while (0)
- 
- void WSwan_SetMonoPalette(int depth, uint32 mono_start, uint32 mono_end);
  
 diff --git a/mednafen/wswan/sound.c b/mednafen/wswan/sound.c
 index 9ea0311..5ef0154 100644
@@ -252,32 +153,22 @@ index 5623729..049ce1d 100644
           {
              case 7:
 diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
-index b15a1ce..d09c98d 100644
+index 2e8c8c4..a7ef5cb 100644
 --- a/mednafen/wswan/v30mz.c
 +++ b/mednafen/wswan/v30mz.c
-@@ -384,14 +384,21 @@ extern uint8 wsTCacheUpdate[512], wsTCacheUpdate2[512];
+@@ -384,8 +384,11 @@ extern uint8 wsTCacheUpdate[512], wsTCacheUpdate2[512];
  void WSwan_SoundUpdate(void);
  void WSwan_GfxWSCPaletteRAMWrite(uint32 ws_offset, uint8 data);
  
 +extern unsigned vckit_cnt_mem_writes; /* measure.patch */
 +
- extern uint8 vckit_vid_page[256];
- extern int vckit_pend_n;
-+extern int vckit_cu_cause;
- void vckit_gfx_catchup(void);
  static INLINE void vckit_ram_write(uint32 offset, uint8 V)
  {
 +   vckit_cnt_mem_writes++;
-    /* w-catchup.patch: a write the picture depends on draws the owed lines first */
-    if(vckit_pend_n && vckit_vid_page[offset >> 8])
-+   {
-+      vckit_cu_cause = 0x100 | (offset >> 8);
-       vckit_gfx_catchup();
-+   }
     if((offset >> 6) == SampleRAMPos)
        WSwan_SoundUpdate();
     wsRAM[offset] = V;
-@@ -1572,9 +1579,33 @@ void v30mz_set_reg(int regnum, unsigned val)
+@@ -1566,9 +1569,33 @@ void v30mz_set_reg(int regnum, unsigned val)
     }
  }
  
@@ -311,7 +202,7 @@ index b15a1ce..d09c98d 100644
  
     if(InHLT)
     {
-@@ -1584,7 +1615,10 @@ void v30mz_execute(int cycles)
+@@ -1578,7 +1605,10 @@ void v30mz_execute(int cycles)
           int32 tmp = v30mz_ICount;
  
           if(tmp > 0)
@@ -322,7 +213,7 @@ index b15a1ce..d09c98d 100644
  
           return;
        }
-@@ -1595,6 +1629,7 @@ void v30mz_execute(int cycles)
+@@ -1589,6 +1619,7 @@ void v30mz_execute(int cycles)
  
        WSwan_InterruptCheck();
  
@@ -331,10 +222,10 @@ index b15a1ce..d09c98d 100644
     }
  
 diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
-index 9ea010f..67ff5bf 100644
+index a88d73d..96603f1 100644
 --- a/mednafen/wswan/wswan-memory.c
 +++ b/mednafen/wswan/wswan-memory.c
-@@ -190,8 +190,11 @@ static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
+@@ -189,8 +189,11 @@ static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
     }
  }
  
@@ -346,7 +237,7 @@ index 9ea010f..67ff5bf 100644
     WriteMemCore(A, V, false);
  }
  
-@@ -239,6 +242,7 @@ static INLINE uint8 ReadMemCore(uint32 A, bool ww)
+@@ -238,6 +241,7 @@ static INLINE uint8 ReadMemCore(uint32 A, bool ww)
  
  uint8 WSwan_readmem20(uint32 A)
  {
@@ -354,7 +245,7 @@ index 9ea010f..67ff5bf 100644
     return ReadMemCore(A, false);
  }
  
-@@ -385,6 +389,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
+@@ -384,6 +388,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
  
  uint8 WSwan_readport(uint32 number)
  {
@@ -362,7 +253,7 @@ index 9ea010f..67ff5bf 100644
     return ReadPortCore(number, false);
  }
  
-@@ -464,6 +469,7 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
+@@ -463,6 +468,7 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
  
  void WSwan_writeport(uint32 IOPort, uint8 V)
  {

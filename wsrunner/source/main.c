@@ -174,7 +174,8 @@ static void perf_init(void)
       /* How fast the cycle counter runs, to turn its counts into time */
       u64 c0 = perf_get(PERFCOUNTERREG_CORE_CYCLE_COUNTER), t0 = svcGetSystemTick();
       svcSleepThread(20000000);
-      dlog("hardware counters: on; cycle counter %.1f million a second (system tick %.1f million)",
+      /* the counters only count while this app's threads run, so the 20 ms sleep reads low */
+      dlog("hardware counters: on; cycle counter %.1f million a second while asleep (system tick %.1f million)",
             (perf_get(PERFCOUNTERREG_CORE_CYCLE_COUNTER) - c0) / ((svcGetSystemTick() - t0) / (double)SYSCLOCK_ARM11) / 1e6,
             SYSCLOCK_ARM11 / 1e6);
    }
@@ -868,7 +869,8 @@ static void video_refresh_body(const void *data, unsigned w, unsigned h, size_t 
    }
    {
       u64 t0 = svcGetSystemTick();
-      GSPGPU_FlushDataCache(game_linear, 256 * 256 * 2);
+      /* 0.2.8: only the rows this frame wrote (144, or 224 turned), not all 256 */
+      GSPGPU_FlushDataCache(game_linear, (rotation ? w : h) * 256 * 2);
       C3D_SyncDisplayTransfer((u32*)game_linear, GX_BUFFER_DIM(256, 256),
             (u32*)game_tex.data, GX_BUFFER_DIM(256, 256), TEX_FLAGS);
       upload_ticks += svcGetSystemTick() - t0;
@@ -2927,6 +2929,8 @@ int main(void)
             if (io_save_done != save_seen)
             {
                save_seen = io_save_done;
+               if (!io_save_ok)
+                  save_hash = 0;   /* 0.2.8: a failed background save is tried again 10 s later */
                dlog("save written in the background (%u bytes): %s, took %.1f ms",
                      (unsigned)io_save_len, io_save_ok ? "ok" : "FAILED", io_save_ms);
             }

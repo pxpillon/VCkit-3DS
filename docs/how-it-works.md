@@ -1585,3 +1585,31 @@ flag code, so the loop fits in 16 KB). If it's the same or slower, size isn't th
   confirmed; to watch.
 - Kerorican's frame is about half V30 and half drawing (drawn 13.9 ms = V30 7.0 + drawing 7.8). At
   75 Hz (13.26 ms budget), the V30 needs to drop to about 5.5 ms.
+
+### Code check (2026-12-19, side branch): silly-code review of the runner
+Roxy asked for a check for silly code before the V30 rewrite. I read all of `main.c` (sound, saves, log,
+background writer, drawing, pacing, benchmark, 75 Hz, zip) and the core's `retro_run`.
+
+Fixed (goes into the next build):
+- **Cache flush too big:** every drawn frame flushed the whole 128 KB picture buffer, though only the
+  rows the frame wrote (144, or 224 for a vertical game) change. It now flushes only those, about 72 KB.
+  This is part of the "picture hand-off" time (0.87 ms per drawn frame in the Kerorican benchmark).
+- **Failed background save not retried:** the save's checksum was marked "written" when the save was
+  handed to the background writer, so if the SD write failed it was only tried again after the game
+  changed the save. Now a failure clears the checksum, and the next save check (every 10 s) writes it
+  again.
+- **Misleading log line:** "cycle counter 3.0 million a second". The counters only count while our
+  threads run, and the check sleeps, so it reads low. The wording now says so (nothing was wrong with
+  the counts).
+
+Checked and fine: sound queue and rate control, the zip writer, game list, save paths, APT hooks (they
+all run on the main thread: `aptHandleSleep` and the HOME paths are called from `aptMainLoop`), the core
+options (the core's own 60 Hz mode is off, frame skip is driven by us), and sound mixing (0.18 ms per frame).
+
+Known, left as is:
+- The measuring counters in the core (`zz-measure`: one count per V30 instruction and per write) cost
+  a few percent. They feed the benchmark's numbers, which we still need.
+- The texture upload (`C3D_SyncDisplayTransfer`) waits for the GPU and copies the full 256x256. Making
+  it not wait could save part of the 0.87 ms, but it needs care with the texture layout: a later step.
+- The benchmark's "per refresh about X of Y ms" uses the game's own refresh setting (Klonoa at 75 Hz,
+  Kerorican at 60 Hz). Only compare a game with itself.

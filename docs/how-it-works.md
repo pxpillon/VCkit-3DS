@@ -1683,3 +1683,33 @@ saves a lookup each time). The tile-cache module's memory went from about 1.1 MB
   bytes, the same as 0.2.7. The 0.2.8 drawing changes stay. If the V30 time goes back to ~6.98 ms,
   the 16-bit write was the cause. If it stays at ~7.47, it's where the code lands in memory.
 - PC check: 0 of 500.
+
+**0.2.10 result (tested 2026-12-19), with a new game: Judgement Silversword Rebirth Edition (colour, vertical shmup):**
+
+| | Kerorican | Klonoa (new, busier spot) | Silversword |
+|---|---|---|---|
+| drawn / hidden frame | 13.65 / 6.26 ms | 14.06 / 5.17 ms | **33.85 / 18.47 ms** |
+| V30 per frame | 7.16 ms | 5.1 ms | **~19 ms** |
+| V30 instructions per frame | 1.9-9.7K | 5.2-5.4K | **18.5K, every frame** |
+| instruction cache misses, hidden frame | 4,018 | 7,317 | **42,045** |
+| picture hand-off, drawn frame | 0.87 ms | 0.86 ms | **7.21 ms** |
+
+- Kerorican's V30 time went from 7.47 back down to 7.16 ms (0.2.7: 6.98). So the one-call 16-bit write
+  was most of the 0.2.8 slowdown; the remaining ~2.5% is probably where code lands in memory.
+  Kerorican is now at its best yet: 15.29 ms per refresh.
+- **Silversword runs at about half speed** in play (38 of 75 frames a second). Its V30 never rests:
+  18.5K instructions every frame, about 2x Kerorican's heaviest frames. It also uses many more
+  different instructions, so the 39 KB V30 loop misses the instruction cache about 2.3 times per V30
+  instruction. A third of its cycles are spent waiting for instructions. This is the strongest case
+  yet for the compact V30 rewrite.
+- **Vertical games paid ~6 ms per drawn frame for turning the picture.** `video_refresh` turned it
+  pixel by pixel while copying it into the texture, with each write 512 bytes from the last, so nearly
+  every write missed the data cache (35K write misses per drawn frame against Kerorican's 5K).
+
+### 0.2.11 (side branch, built 2026-12-19): the GPU turns vertical games
+- The rows are copied into the texture as they come (the same fast copy as horizontal games). `draw_game`
+  draws the picture turned 90 degrees counter-clockwise with `C2D_DrawImageAtRotated`. citro2d's angle
+  turns clockwise on screen (its y points down; worked out from `C2Di_CalcQuad`), so the angle is
+  -90 degrees. That's the same turn the old pixel copy did: the picture's top row becomes its left
+  column. This works the same with every filter (the sharp bilinear pre-scale is done unturned).
+- **To confirm on the console:** a vertical game must look the right way up and not mirrored.

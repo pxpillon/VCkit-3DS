@@ -61,7 +61,9 @@ static C2D_TextBuf text_buf;
 static C3D_Tex game_tex;
 static u16 *game_linear;
 static Tex3DS_SubTexture game_sub;
-static unsigned game_w = 224, game_h = 144;
+static unsigned game_w = 224, game_h = 144;   /* as shown (turned for vertical games) */
+static unsigned src_w = 224, src_h = 144;     /* 0.2.11: as the core made it, in the texture */
+static bool game_rot;                         /* 0.2.11: shown turned 90 degrees (by the GPU) */
 #define TEX_FLAGS (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(1) | GX_TRANSFER_RAW_COPY(0) | \
       GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB565) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) | \
       GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
@@ -347,9 +349,9 @@ static u8   hdr_save;
 /* ---------- Turning the screen ---------- */
 /* The core tells us with RETRO_ENVIRONMENT_SET_ROTATION (we say yes, so it
  * always gives us the 224x144 picture): 1 = turned 90 degrees
- * counter-clockwise. We turn it while copying it (we copy every frame
- * anyway), with the same formula as the core's own software path
- * (ROTATE_PIXEL_BUF in libretro.c). */
+ * counter-clockwise. 0.2.11: the GPU turns it when drawing (draw_game);
+ * before, we turned it while copying, with the core's ROTATE_PIXEL_BUF
+ * formula, which cost ~6 ms a drawn frame in cache misses. */
 static unsigned rotation;          /* 0 or 1 */
 static const char *opt_rotate;     /* "portrait"/"landscape" at the start, then "manual" */
 static bool rotate_settled;
@@ -830,8 +832,7 @@ static bool environment(unsigned cmd, void *data)
    }
 }
 
-/* The core's frame (224x144, RGB565), turned for vertical games:
- * pixel (x, y) goes to column y, row 223 - x (ROTATE_PIXEL_BUF) */
+/* The core's frame (224x144, RGB565), copied into the texture as it comes */
 static u64 bench_vid_ticks; /* 0.1.9: time in video_refresh, for the benchmark */
 static void video_refresh_body(const void *data, unsigned w, unsigned h, size_t pitch);
 static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch)
@@ -845,43 +846,36 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
 }
 static void video_refresh_body(const void *data, unsigned w, unsigned h, size_t pitch)
 {
-   unsigned x, y;
+   unsigned y;
+   /* 0.2.11: vertical games are no longer turned here pixel by pixel. That
+    * wrote each pixel 512 bytes from the last, so nearly every one missed the
+    * data cache (Judgement Silversword's benchmark: picture hand-off 7.2 ms
+    * per drawn frame instead of 0.87). The rows are copied as they come and
+    * the GPU turns the picture when it draws it (draw_game). */
    if (w > 256) w = 256;
    if (h > 256) h = 256;
-   if (rotation && w <= 256 && h <= 256)
-   {
-      for (y = 0; y < h; y++)
-      {
-         const u16 *src = (const u16*)((const u8*)data + y * pitch);
-         u16 *dst = game_linear + (w - 1) * 256 + y;
-         for (x = 0; x < w; x++, dst -= 256)
-            *dst = src[x];
-      }
-      game_w = h;
-      game_h = w;
-   }
-   else
-   {
-      for (y = 0; y < h; y++)
-         memcpy(game_linear + y * 256, (const u8*)data + y * pitch, w * 2);
-      game_w = w;
-      game_h = h;
-   }
+   for (y = 0; y < h; y++)
+      memcpy(game_linear + y * 256, (const u8*)data + y * pitch, w * 2);
+   src_w    = w;
+   src_h    = h;
+   game_rot = rotation != 0;
+   game_w   = game_rot ? h : w;
+   game_h   = game_rot ? w : h;
    {
       u64 t0 = svcGetSystemTick();
       /* 0.2.8: only the rows this frame wrote (144, or 224 turned), not all 256 */
-      GSPGPU_FlushDataCache(game_linear, (rotation ? w : h) * 256 * 2);
+      GSPGPU_FlushDataCache(game_linear, h * 256 * 2);
       C3D_SyncDisplayTransfer((u32*)game_linear, GX_BUFFER_DIM(256, 256),
             (u32*)game_tex.data, GX_BUFFER_DIM(256, 256), TEX_FLAGS);
       upload_ticks += svcGetSystemTick() - t0;
       upload_ticks_sec += svcGetSystemTick() - t0;
    }
-   game_sub.width  = game_w;
-   game_sub.height = game_h;
+   game_sub.width  = src_w;
+   game_sub.height = src_h;
    game_sub.left   = 0.0f;
    game_sub.top    = 1.0f;
-   game_sub.right  = game_w / 256.0f;
-   game_sub.bottom = 1.0f - game_h / 256.0f;
+   game_sub.right  = src_w / 256.0f;
+   game_sub.bottom = 1.0f - src_h / 256.0f;
 }
 
 static bool bench_on; /* benchmark running: sound thrown away */
@@ -1335,29 +1329,40 @@ static void draw_game(int screen_w, float offset)
 {
    C2D_Image img;
    Tex3DS_SubTexture pre_sub;
-   float w, h;
+   float w, h, cx, cy, sc;
    int k = filter_prescale();
    game_size(screen_w, &w, &h);
    if (offset <= -SCR_H || offset >= SCR_H)
       return;
+   sc = w / game_w;                 /* the same scale both ways (aspect ratio kept) */
+   cx = screen_w / 2.0f;
+   cy = SCR_H / 2.0f + offset;
    if (!k)
    {
-      img.tex = &game_tex;
+      img.tex    = &game_tex;
       img.subtex = &game_sub;
-      C2D_DrawImageAt(img, (screen_w - w) / 2.0f, (SCR_H - h) / 2.0f + offset, 0.5f,
-            NULL, w / game_w, h / game_h);
-      return;
    }
-   pre_sub.width  = game_w * k;
-   pre_sub.height = game_h * k;
-   pre_sub.left   = 0.0f;
-   pre_sub.top    = 1.0f;
-   pre_sub.right  = game_w * k / 512.0f;
-   pre_sub.bottom = 1.0f - game_h * k / 512.0f;
-   img.tex    = &pre_tex;
-   img.subtex = &pre_sub;
-   C2D_DrawImageAt(img, (screen_w - w) / 2.0f, (SCR_H - h) / 2.0f + offset, 0.5f,
-         NULL, w / (game_w * k), h / (game_h * k));
+   else
+   {
+      /* sharp bilinear: the 2x picture in pre_tex, as the core made it */
+      pre_sub.width  = src_w * k;
+      pre_sub.height = src_h * k;
+      pre_sub.left   = 0.0f;
+      pre_sub.top    = 1.0f;
+      pre_sub.right  = src_w * k / 512.0f;
+      pre_sub.bottom = 1.0f - src_h * k / 512.0f;
+      img.tex    = &pre_tex;
+      img.subtex = &pre_sub;
+      sc /= k;
+   }
+   /* 0.2.11: a vertical game is turned 90 degrees counter-clockwise, the same
+    * turn as the old pixel copy (the picture's top row becomes its left
+    * column). citro2d's angle turns clockwise on screen (y points down), so
+    * it's -90 degrees. */
+   if (game_rot)
+      C2D_DrawImageAtRotated(img, cx, cy, 0.5f, -1.57079633f, NULL, sc, sc);
+   else
+      C2D_DrawImageAt(img, cx - w / 2.0f, cy - h / 2.0f, 0.5f, NULL, sc, sc);
 }
 
 static void draw_centered(const C2D_Text *t, float x, float y, float size, u32 color)

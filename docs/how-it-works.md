@@ -1149,7 +1149,7 @@ most frames it means one batch of 144 lines instead of 144 switches. Games that 
 line just fall back to line-by-line, as now. To be checked against the original core on PC
 (random-code ROMs, picture/sound/RAM) before it goes on the 3DS.
 
-### 0.1.10: catch-up rendering (built, waiting for Roxy's test)
+### 0.1.10: catch-up rendering (tested 2026-12-19: no gain)
 
 `core-patches/w-catchup.patch` (applied after v30-speed, before zz-measure):
 - `wsExecuteLine` no longer draws the line at the start of its scanline. It marks it as owed
@@ -1177,6 +1177,22 @@ In real games with no mid-frame changes, the 144 lines come in one batch.
 PGO: the profile is from 0.1.6. Functions whose shape changed (`wsExecuteLine`, the GFX write functions,
 `WriteMemCore`, `vckit_ram_write`) now get no profile (GCC warns); the rest keeps it. A new recording can
 follow if the speed-up holds.
+
+**0.1.10 on her o3ds: slower, not faster.**
+
+| | 0.1.9 | 0.1.10 |
+|---|---|---|
+| Kerorican bench: drawn / hidden / per refresh | 20.50 / 3.49 / 21.41 ms | 22.07 / 3.91 / 23.09 ms |
+| Kerorican "the rest" | 10.32 ms | 11.43 ms |
+| Kerorican extra I-cache misses in a drawn frame | +33 k | +40 k |
+| Klonoa bench: per refresh | 15.24 ms | 15.43 ms |
+| Real play, new pictures/s | (0.1.5: Kerorican 43.7, Klonoa 46.6) | Kerorican 37.2, Klonoa 48.2 (different scenes) |
+
+Hidden frames got ~0.4 ms slower in both games: the check in every RAM write, plus `vckit_ram_write` losing its
+PGO profile. If Kerorican's lines had come in big batches, the I-cache misses would have dropped. They rose, so
+either Kerorican changes something the picture depends on during most lines (catch-up then draws line by line,
+plus the extra calls), or the cache-thrashing explanation is wrong. Not known yet: the log doesn't count
+catch-ups or say what caused them, and the V30 is only timed in hidden frames.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

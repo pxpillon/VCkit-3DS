@@ -46,8 +46,12 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   restarts, and sends the logs + `bench-results.txt`. 0.1.7 benchmarked: Kerorican 21.5 ms per refresh (drawing ~17 ms
   at her spot!), Klonoa 15.1 ms. 0.1.8 (same without PGO) measured: PGO gains only 1-2%, kept. 0.1.9 (drawing breakdown) tested: at Kerorican's spot, 10 of the 17 ms
   of drawing is NOT drawing code but cache thrashing between the line renderer and the V30 (line-by-line alternation).
-  **0.1.10 = catch-up rendering (`core-patches/w-catchup.patch`), PC-checked identical on 500 test ROMs, built, waiting for
-  her benchmark** (how-it-works.md section 9 "0.1.10"). PC test tools: `wsrunner/pctest/run.sh`. Later: lazy flags. Idea: give the GB runner the same per-game logs.
+  0.1.10 = catch-up rendering (`core-patches/w-catchup.patch`, PC-checked identical on 500 test ROMs): **slower on
+  hardware** (Kerorican 23.1 ms per refresh vs 21.4). Cause unknown (how-it-works.md section 9 "0.1.10"). PC test tools:
+  `wsrunner/pctest/run.sh`.
+  **Screen idea, after the speed work (Roxy agreed to do speed first):** a 75 Hz game on the 60 Hz 3DS screen judders even at
+  full speed (every 4th refresh skips a frame). Options: research whether the 3DS LCD timing can be set to 75 Hz (unconfirmed;
+  TWiLight Menu++ ran the DSi screen at 75 Hz), or frame blending as the safe fallback. Later: lazy flags. Idea: give the GB runner the same per-game logs.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

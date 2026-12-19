@@ -2,8 +2,8 @@
 
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
-Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6-0.1.9). App 0.7.3+14, VCkit Link 0.2.2,
-GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.9 (`wsrunner/`).
+Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6-0.1.10). App 0.7.3+14, VCkit Link 0.2.2,
+GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.1.10 (`wsrunner/`).
 
 ## Who and how
 
@@ -46,7 +46,8 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   restarts, and sends the logs + `bench-results.txt`. 0.1.7 benchmarked: Kerorican 21.5 ms per refresh (drawing ~17 ms
   at her spot!), Klonoa 15.1 ms. 0.1.8 (same without PGO) measured: PGO gains only 1-2%, kept. 0.1.9 (drawing breakdown) tested: at Kerorican's spot, 10 of the 17 ms
   of drawing is NOT drawing code but cache thrashing between the line renderer and the V30 (line-by-line alternation).
-  Proposed next: catch-up ("partial update", like MAME) rendering, checked on PC first (how-it-works.md section 9 "0.1.9 results"). Later: lazy flags. Idea: give the GB runner the same per-game logs.
+  **0.1.10 = catch-up rendering (`core-patches/w-catchup.patch`), PC-checked identical on 500 test ROMs, built, waiting for
+  her benchmark** (how-it-works.md section 9 "0.1.10"). PC test tools: `wsrunner/pctest/run.sh`. Later: lazy flags. Idea: give the GB runner the same per-game logs.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

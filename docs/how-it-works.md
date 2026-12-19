@@ -1149,6 +1149,35 @@ most frames it means one batch of 144 lines instead of 144 switches. Games that 
 line just fall back to line-by-line, as now. To be checked against the original core on PC
 (random-code ROMs, picture/sound/RAM) before it goes on the 3DS.
 
+### 0.1.10: catch-up rendering (built, waiting for Roxy's test)
+
+`core-patches/w-catchup.patch` (applied after v30-speed, before zz-measure):
+- `wsExecuteLine` no longer draws the line at the start of its scanline. It marks it as owed
+  (`vckit_pend_n`, `vckit_pend_first`).
+- `vckit_gfx_catchup()` draws all owed lines, each with its own line number (`wsLine` is set to it while drawing,
+  then put back). It's called:
+  - before a write to a port `wsScanline` reads (`VCKIT_VIDEO_PORT`: 0x00-0x01, 0x07-0x13, 0x1C-0x3F, 0x60;
+    not the line counter / line compare / sprite table registers 0x02-0x06, which are only read when the sprite
+    table is copied at line 142, and not the LCD ports 0x14-0x16),
+  - before a RAM write to a page the picture reads (`vckit_vid_page[256]`: tile data 0x2000-0xBFFF in every
+    mode, the two 2 KB tile maps at the bases in port 0x07, colour palettes 0xFE00-0xFFFF). Both RAM write
+    paths check it (`vckit_ram_write` in v30mz.c, `WriteMemCore` for DMA and the slow path),
+  - at line 144, before the sprite table flips (end of the visible frame),
+  - when a state is saved (normally nothing is owed then). Loading a state or a reset drops anything owed.
+- The page table is rebuilt when port 0x07 (map bases) changes, on reset and on state load.
+
+Checked on PC (`wsrunner/pctest/run.sh`): 300 generated ROMs that hammer video ports, video RAM, palettes,
+maps and DMA at random moments (about 5.6 lines drawn per catch-up, so a lot of mid-frame changes), plus
+200 random-code ROMs, 300 frames each with random buttons and about a third of the frames hidden. Every
+frame was identical to the core without the patch: picture, sound and the full save state (CPU, RAM, video
+registers). One random ROM (r084) crashes before its first frame in both builds, and in the untouched upstream
+core too, so that's an old upstream bug with garbage code.
+In real games with no mid-frame changes, the 144 lines come in one batch.
+
+PGO: the profile is from 0.1.6. Functions whose shape changed (`wsExecuteLine`, the GFX write functions,
+`WriteMemCore`, `vckit_ram_write`) now get no profile (GCC warns); the rest keeps it. A new recording can
+follow if the speed-up holds.
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

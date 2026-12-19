@@ -1,8 +1,8 @@
 diff --git a/mednafen/wswan/gfx.c b/mednafen/wswan/gfx.c
-index 1c66d5b..eca8c1f 100644
+index 9e5fe2d..09a718d 100644
 --- a/mednafen/wswan/gfx.c
 +++ b/mednafen/wswan/gfx.c
-@@ -352,9 +352,19 @@ static INLINE bool vckit_row_empty(const uint8 *r)
+@@ -418,9 +418,19 @@ static INLINE bool vckit_row_empty(const uint8 *r)
   * 4-byte aligned: linear memory, 224 pixels a row) */
  typedef uint32 __attribute__((may_alias, aligned(4))) vckit_u32a;
  
@@ -22,7 +22,7 @@ index 1c66d5b..eca8c1f 100644
     uint32		start_tile_n,map_a,startindex,adrbuf,b1,b2,j,t,l;
     uint8		b_bg[256];
     uint8		b_bg_pal[256];
-@@ -381,6 +391,7 @@ void wsScanline(uint16 *target, int depth)
+@@ -447,6 +457,7 @@ void wsScanline(uint16 *target, int depth)
  
     if((DispControl & 0x01) && (LayerEnabled & 0x01)) /*BG layer*/
     {
@@ -30,7 +30,7 @@ index 1c66d5b..eca8c1f 100644
        for(t=0;t<29;t++)
        {
           uint32 palette, w0, w1;
-@@ -441,11 +452,13 @@ next_bg_tile:
+@@ -507,11 +518,13 @@ next_bg_tile:
           startindex=(startindex + 1)&31;
        } /* end for(t = 0 ... */
     } /* End BG layer drawing */
@@ -44,7 +44,7 @@ index 1c66d5b..eca8c1f 100644
  
        if(windowtype)
        {
-@@ -537,12 +550,14 @@ next_fg_tile:
+@@ -603,12 +616,14 @@ next_fg_tile:
        } /* end for(t = 0 ... */
  
     } /* end FG drawing */
@@ -59,7 +59,7 @@ index 1c66d5b..eca8c1f 100644
  
        if(sprwin)
        {
-@@ -574,6 +589,7 @@ next_fg_tile:
+@@ -640,6 +655,7 @@ next_fg_tile:
              if(xs >= 249) xs -= 256;
              if(xs >= 224)
                 continue;
@@ -67,7 +67,7 @@ index 1c66d5b..eca8c1f 100644
  
              ts = SpriteTable[FrameWhichActive][h][0];
              as = SpriteTable[FrameWhichActive][h][1];
-@@ -616,6 +632,7 @@ next_fg_tile:
+@@ -682,6 +698,7 @@ next_fg_tile:
        }
  
     }	/* End sprite drawing */
@@ -75,7 +75,7 @@ index 1c66d5b..eca8c1f 100644
  
     if(wsVMode)
     {
-@@ -659,6 +676,7 @@ next_fg_tile:
+@@ -725,6 +742,7 @@ next_fg_tile:
           } break;
        }
     }
@@ -153,22 +153,25 @@ index 5623729..049ce1d 100644
           {
              case 7:
 diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
-index 2e8c8c4..a7ef5cb 100644
+index b15a1ce..64200ce 100644
 --- a/mednafen/wswan/v30mz.c
 +++ b/mednafen/wswan/v30mz.c
-@@ -384,8 +384,11 @@ extern uint8 wsTCacheUpdate[512], wsTCacheUpdate2[512];
+@@ -384,11 +384,14 @@ extern uint8 wsTCacheUpdate[512], wsTCacheUpdate2[512];
  void WSwan_SoundUpdate(void);
  void WSwan_GfxWSCPaletteRAMWrite(uint32 ws_offset, uint8 data);
  
 +extern unsigned vckit_cnt_mem_writes; /* measure.patch */
 +
+ extern uint8 vckit_vid_page[256];
+ extern int vckit_pend_n;
+ void vckit_gfx_catchup(void);
  static INLINE void vckit_ram_write(uint32 offset, uint8 V)
  {
 +   vckit_cnt_mem_writes++;
-    if((offset >> 6) == SampleRAMPos)
-       WSwan_SoundUpdate();
-    wsRAM[offset] = V;
-@@ -1566,9 +1569,33 @@ void v30mz_set_reg(int regnum, unsigned val)
+    /* w-catchup.patch: a write the picture depends on draws the owed lines first */
+    if(vckit_pend_n && vckit_vid_page[offset >> 8])
+       vckit_gfx_catchup();
+@@ -1572,9 +1575,33 @@ void v30mz_set_reg(int regnum, unsigned val)
     }
  }
  
@@ -202,7 +205,7 @@ index 2e8c8c4..a7ef5cb 100644
  
     if(InHLT)
     {
-@@ -1578,7 +1605,10 @@ void v30mz_execute(int cycles)
+@@ -1584,7 +1611,10 @@ void v30mz_execute(int cycles)
           int32 tmp = v30mz_ICount;
  
           if(tmp > 0)
@@ -213,7 +216,7 @@ index 2e8c8c4..a7ef5cb 100644
  
           return;
        }
-@@ -1589,6 +1619,7 @@ void v30mz_execute(int cycles)
+@@ -1595,6 +1625,7 @@ void v30mz_execute(int cycles)
  
        WSwan_InterruptCheck();
  
@@ -222,10 +225,10 @@ index 2e8c8c4..a7ef5cb 100644
     }
  
 diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
-index a88d73d..96603f1 100644
+index 9ea010f..67ff5bf 100644
 --- a/mednafen/wswan/wswan-memory.c
 +++ b/mednafen/wswan/wswan-memory.c
-@@ -189,8 +189,11 @@ static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
+@@ -190,8 +190,11 @@ static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
     }
  }
  
@@ -237,7 +240,7 @@ index a88d73d..96603f1 100644
     WriteMemCore(A, V, false);
  }
  
-@@ -238,6 +241,7 @@ static INLINE uint8 ReadMemCore(uint32 A, bool ww)
+@@ -239,6 +242,7 @@ static INLINE uint8 ReadMemCore(uint32 A, bool ww)
  
  uint8 WSwan_readmem20(uint32 A)
  {
@@ -245,7 +248,7 @@ index a88d73d..96603f1 100644
     return ReadMemCore(A, false);
  }
  
-@@ -384,6 +388,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
+@@ -385,6 +389,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
  
  uint8 WSwan_readport(uint32 number)
  {
@@ -253,7 +256,7 @@ index a88d73d..96603f1 100644
     return ReadPortCore(number, false);
  }
  
-@@ -463,6 +468,7 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
+@@ -464,6 +469,7 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
  
  void WSwan_writeport(uint32 IOPort, uint8 V)
  {

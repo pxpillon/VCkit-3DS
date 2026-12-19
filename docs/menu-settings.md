@@ -163,3 +163,9 @@ Save states, volume, show FPS, button mapping, Circle Pad as D-Pad, overlay on /
 Tries faster refresh rates on the top screen (65, 70, 75.4 Hz) to see if the o3ds LCD accepts them. Left / Right
 picks a rate, A tries it, A again keeps it, B goes back to normal and leaves. Without the second A it goes back to
 normal after 10 seconds by itself. The bottom screen shows the measured rate.
+
+## 75 Hz screen (Down while paused, 0.2.4)
+
+Runs the top screen at ~75 Hz, the WonderSwan's own rate, so motion is smooth (no judder). Saved per game in
+`refresh.txt`. If the emulator can't keep up, a picture is shown twice now and then; the game's speed and music
+stay right. Turns off by itself when the game closes, on HOME and when the lid is closed.

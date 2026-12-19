@@ -86,7 +86,12 @@ static u64   slide_start;
  * its frameskip is on and the host says the sound is about to run out
  * (RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK). We say exactly that
  * before each hidden frame, and not otherwise. */
-#define SCREEN_HZ 59.8261f
+/* 0.2.4: the top screen's refresh rate is a variable now: 59.8261 normally,
+ * ~75.4 in the 75 Hz mode (hz75_on). Frame pacing, the stutter check and the
+ * benchmark's budget all follow it. */
+#define SCREEN_HZ_60 59.8261f
+static float screen_hz = SCREEN_HZ_60;
+#define SCREEN_HZ screen_hz
 static float core_fps = 75.4717f;
 static double frames_due;
 static retro_audio_buffer_status_callback_t buf_status_cb;
@@ -1215,6 +1220,9 @@ static C2D_Text txt_top_hint, txt_top_hint2, txt_bot_hint, txt_bot_hint2;
 static C2D_Text txt_paused, txt_paused2, txt_paused3, txt_paused5;
 static C2D_Text txt_logpath, txt_change, txt_bench_hint;
 static C2D_Text txt_screen_hint; /* 0.2.2 */
+static C2D_Text txt_hz75[2];     /* 0.2.4 */
+static bool hz75_active;         /* 0.2.4: top screen at 75 Hz now */
+static u32 refresh_last;
 static C2D_Text txt_bench_saved; /* "Benchmark spot saved", 3 s on the top screen */
 static u64 bench_saved_at;
 
@@ -1441,6 +1449,7 @@ static void draw_frame(bool paused)
          draw_centered(&txt_change, BOT_W / 2.0f, 190, 0.45f, dim);
       draw_centered(&txt_bench_hint, BOT_W / 2.0f, 104, 0.45f, dim);
       draw_centered(&txt_screen_hint, BOT_W / 2.0f, 226, 0.35f, dim);
+      draw_centered(&txt_hz75[hz75_active], BOT_W / 2.0f, 62, 0.4f, dim);
    }
    else
    {
@@ -1633,6 +1642,94 @@ static void st_hook(APT_HookType hook, void *param)
       st_apply(0);
 }
 
+/* ---- 0.2.4: 75 Hz mode ----
+ * With hz75_on the top screen runs at ~75.4 Hz (the screen test's 357 mode,
+ * measured 75.33 Hz on Roxy's o3ds) while a game is loaded, so each
+ * WonderSwan frame (75.47 Hz) gets its own refresh: no judder. The pacing in
+ * run_frames already works from the refresh count, so with screen_hz ~75.4 it
+ * runs one frame per refresh, and two (one not drawn) when it falls behind or
+ * the 0.1% difference adds up; the sound's rate control (+-0.5%) absorbs the
+ * difference. Saved per game in refresh.txt ("75" or "60"); Down while paused
+ * switches it. Back to normal when the game closes, on HOME, on closing the lid
+ * and on exit (hz75_hook); back to 75 Hz on returning. */
+#define HZ75_MODE 3   /* st_modes[3]: horizontal total 357 */
+static bool hz75_on, hz75_ok = true, game_loaded;
+static aptHookCookie hz75_cookie;
+static u64 hz75_frames, hz75_hidden;   /* frames run / not drawn while at 75 Hz */
+
+static bool st_read_check(void)        /* reads the normal timing into st_orig */
+{
+   int i;
+   if (st_changed) return true;
+   GSPGPU_ReadHWRegs(PDC0_REGS, st_orig, sizeof(st_orig));
+   for (i = 0; i < 8; i++)
+      if (st_orig[i] != st_expect_h[i]) return false;
+   return st_orig[24] == (449u << 16 | 209);
+}
+
+static void hz75_set(bool on)
+{
+   if (on && !hz75_active)
+   {
+      if (!st_read_check())
+      {
+         dlog("75 Hz mode: the screen's timing isn't the known one; staying at 60 Hz");
+         hz75_ok = false;
+         return;
+      }
+      st_res = 0;
+      st_apply(HZ75_MODE);
+      hz75_active = true;
+      screen_hz = SCREEN_HZ_60 * 450.0f / (float)st_modes[HZ75_MODE].htotal;
+      dlog("75 Hz mode: top screen on (horizontal total %lu, %.2f Hz expected, write result %08lx)",
+            (unsigned long)st_modes[HZ75_MODE].htotal, screen_hz, (unsigned long)st_res);
+   }
+   else if (!on && hz75_active)
+   {
+      st_apply(0);
+      hz75_active = false;
+      screen_hz = SCREEN_HZ_60;
+      dlog("75 Hz mode: top screen back to normal");
+   }
+   refresh_last = 0;    /* pacing: start counting refreshes again */
+   frames_due = 0.0;
+}
+
+static void hz75_hook(APT_HookType hook, void *param)
+{
+   (void)param;
+   if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT)
+   {
+      if (hz75_active) { st_apply(0); hz75_active = false; screen_hz = SCREEN_HZ_60; }
+   }
+   else if ((hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) && hz75_on && hz75_ok && game_loaded)
+      hz75_set(true);
+}
+
+static void hz75_load(void)
+{
+   char p[300], w[8];
+   FILE *f;
+   hz75_on = false;
+   snprintf(p, sizeof(p), "%s/refresh.txt", game_dir);
+   if ((f = fopen(p, "r")))
+   {
+      if (fscanf(f, "%7s", w) == 1 && !strcmp(w, "75"))
+         hz75_on = true;
+      fclose(f);
+   }
+}
+
+static void hz75_toggle(void)
+{
+   char p[300];
+   hz75_on = !hz75_on;
+   snprintf(p, sizeof(p), "%s/refresh.txt", game_dir);
+   write_small_file(p, hz75_on ? "75\n" : "60\n");
+   hz75_set(hz75_on && hz75_ok);
+   dlog("75 Hz mode %s (Down while paused)", hz75_on ? "turned on" : "turned off");
+}
+
 static void screen_test(void)
 {
    aptHookCookie cookie;
@@ -1644,6 +1741,8 @@ static void screen_test(void)
    float hz = 0.0f;
    char msg[160] = "";
 
+   bool was75 = hz75_active;
+   if (was75) hz75_set(false);   /* 0.2.4: the test starts from the normal timing */
    GSPGPU_ReadHWRegs(PDC0_REGS, st_orig, sizeof(st_orig));
    {
       char line[400]; int n = 0;
@@ -1756,6 +1855,7 @@ static void screen_test(void)
    aptUnhook(&cookie);
    C2D_TextBufDelete(buf);
    dlog("screen test: left, top screen back to normal");
+   if (was75) hz75_set(true);
    vbl_last = C3D_FrameCounter(0);
 }
 
@@ -1790,7 +1890,6 @@ static void fail(const char *msg)
  * first logs: Kerorican ~58 of 75 frames a second). Now a slow stretch hides
  * more frames instead: game speed and sound stay right, the picture updates
  * less often. Capped at 4 frames per loop (then the game does slow down). */
-static u32 refresh_last;
 static void run_frames(void)
 {
    int n, i;
@@ -1859,6 +1958,11 @@ static void run_frames(void)
       else
          emu_ticks_shown += dt;
       emu_frames_sec++;
+      if (hz75_active)
+      {
+         hz75_frames++;
+         if (hidden) hz75_hidden++;
+      }
       if (!rotate_settled)
       {
          /* The start's turn (from the header) is done: SELECT turns it from now on */
@@ -2351,6 +2455,9 @@ static bool game_start(void **rom_out, size_t *rom_len_out)
       fail("The emulator couldn't start this game");
       return false;
    }
+   hz75_load();   /* 0.2.4: the benchmark's budget follows the game's refresh setting */
+   if (hz75_on)
+      screen_hz = SCREEN_HZ_60 * 450.0f / (float)st_modes[HZ75_MODE].htotal;
    if (!bench_run(&gi))
    {
       free(rom);
@@ -2398,6 +2505,11 @@ static bool game_start(void **rom_out, size_t *rom_len_out)
    refresh_last = 0;
    loop_prev = 0;
    diag_t0 = osGetTime();
+   game_loaded = true;
+   hz75_frames = hz75_hidden = 0;
+   screen_hz = SCREEN_HZ_60;
+   hz75_set(hz75_on && hz75_ok);
+   dlog("refresh: %s", hz75_active ? "75 Hz mode" : "normal 60 Hz");
    *rom_out = rom;
    *rom_len_out = rom_len;
    return true;
@@ -2410,6 +2522,11 @@ static void game_stop(void *rom)
       svcSleepThread(1000000); /* background writes still going: let them finish */
    saves_write(true);
    wav_write();
+   if (hz75_frames)
+      dlog("75 Hz mode: %llu frames, %llu not drawn (%.2f%%: each is a repeated picture on screen)",
+            hz75_frames, hz75_hidden, 100.0 * (double)hz75_hidden / (double)hz75_frames);
+   hz75_set(false);
+   game_loaded = false;
    retro_unload_game();
    audio_reset();
    dlog("game closed");
@@ -2438,6 +2555,7 @@ int main(void)
    bot_target = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
    text_buf   = C2D_TextBufNew(256);
    static_buf = C2D_TextBufNew(1024);
+   aptHook(&hz75_cookie, hz75_hook, NULL);   /* 0.2.4: 75 Hz mode off on HOME / lid / exit */
    mode_buf   = C2D_TextBufNew(256);
    text_once(&txt_top_hint,  "Swipe up on the bottom screen to play up here");
    text_once(&txt_top_hint2, "Tap the bottom screen to pause");
@@ -2450,6 +2568,8 @@ int main(void)
    text_once(&txt_change,    "X: save and change game");
    text_once(&txt_bench_hint, "Y: save this spot as the benchmark");
    text_once(&txt_screen_hint, "Up: screen refresh-rate test");
+   text_once(&txt_hz75[0], "Down: 75 Hz screen (now 60 Hz)");
+   text_once(&txt_hz75[1], "Down: 60 Hz screen (now 75 Hz)");
    {
       int i;
       char line[80];
@@ -2574,6 +2694,11 @@ int main(void)
             palette_step(down & KEY_A ? 1 : -1);
          if (paused && (down & KEY_Y))
             bench_save();
+         if (paused && (down & KEY_DDOWN))
+         {
+            hz75_toggle();
+            loop_prev = 0;
+         }
          if (paused && (down & KEY_DUP))
          {
             dlog("screen test (Up while paused)");

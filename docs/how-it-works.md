@@ -1455,6 +1455,28 @@ per-second counts (each second alternates by one refresh, e.g. 74.8 / 75.8):
   edges and picture looked right is still to confirm. Kept for ~10 s at 75.4 Hz, switched back cleanly every time.
 - So a real 75 Hz mode is possible on her o3ds. It needs every WonderSwan frame drawn in 13.25 ms.
 
+### 0.2.4: 75 Hz mode (built 2026-12-19)
+
+The top screen can run at ~75.4 Hz (0.2.3 result), so each WonderSwan frame gets its own refresh. main.c:
+
+- **Setting:** per game in `refresh.txt` (`75` or `60`, default 60); **Down while paused** switches it right away
+  (`hz75_toggle`). The pause screen shows "Down: 75 Hz screen (now 60 Hz)" or the other way round.
+- **Turning it on** (`hz75_set`): reads the normal timing (`st_read_check`, refuses if it isn't the known one),
+  then writes the screen test's 75.4 Hz mode (horizontal total 357, `st_apply(3)`), and sets
+  `screen_hz = 59.8261 x 450 / 357` (75.41).
+- **Pacing:** `SCREEN_HZ` is now the variable `screen_hz`. `run_frames` already counts refreshes and adds
+  `core_fps / screen_hz` frames per refresh, so at 75 Hz it runs one frame per refresh (drawn), and two (the first
+  not drawn) when it falls behind or the 0.1% difference adds up. Game speed stays right either way; a frame not
+  drawn is a picture shown twice. The sound's rate control (+-0.5%, `audio_push`) absorbs the small rate difference.
+  The stutter check (1.5 refreshes) and the benchmark's budget (13.26 ms per refresh) follow `screen_hz`; the
+  benchmark at game start uses the game's setting.
+- **When it's on:** from game start (after the benchmark) until the game closes. Off on HOME, closing the lid and
+  exit (`hz75_hook`, an `aptHook`), back on when the game returns. The screen test turns it off while it runs.
+- **Log:** "refresh: 75 Hz mode" at start; at close, "75 Hz mode: N frames, M not drawn (x%)": each not-drawn frame
+  is one repeated picture, so x% says how often it hitched.
+- Only the top screen changes; a game swiped to the bottom screen runs at the top screen's pace but shows on the
+  60 Hz bottom screen (judders there, as before).
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

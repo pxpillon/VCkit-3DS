@@ -1366,6 +1366,18 @@ also be a bit faster.
 - Her file then goes to `wsrunner/pgo/ws-pgo-profile.bin`, and the next build is a normal `use` build. That
   build is **0.2.0**, not 0.1.16: the CIA's micro version can't go above 15.
 
+### 0.2.0: PGO use build from the new recording (built 2026-12-19)
+
+- Roxy's 0.1.15 recording (`wsrunner/pgo/ws-pgo-profile.bin`, 51,426 bytes): ~58 s of Kerorican then ~32 s of
+  Klonoa in one session. The counts add up while the app stays open (switching games with X keeps them), so
+  the file saved when she quit Klonoa holds both games.
+- Same code as 0.1.14; the V30 loop now has a matching profile again.
+- With the profile, GCC grew the V30 main loop from 55 KB to 70 KB (more inlining on hot paths). `DoOP_cold` went
+  from 50 KB to 44 KB. PGO also puts hot code paths next to each other, so whether the net effect on the
+  instruction cache is better or worse is what this benchmark shows.
+- Compare with 0.1.14 (16.87 ms per refresh for Kerorican, 15.06 for Klonoa).
+- Version 0.2.0 because the CIA micro version can't go above 15.
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

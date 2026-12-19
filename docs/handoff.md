@@ -2,6 +2,7 @@
 
 Read this first in a new session, then `docs/how-it-works.md` (what the code does and why; section 8 is
 the Game Boy runner, with every test build and what its log showed).
+Side branch `claude/ws-fast-v30`: own fast V30 core experiment (0.2.7+); main stays on 0.2.6.
 Branch: `claude/confident-rubin-by4enc` (has all of `claude/dreamy-ritchie-nji41j` plus WS 0.1.6-0.2.6). App 0.7.3+14, VCkit Link 0.2.2,
 GB runner 0.2.8 (Super Game Boy; seamless SGB / GBC / GB colour switch), WonderSwan runner 0.2.6 (`wsrunner/`).
 

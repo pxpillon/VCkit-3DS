@@ -1546,3 +1546,23 @@ Fix:
 - At app exit it unhooks and resets the timing before `C3D_Fini`/`gfxExit`.
 - At app start it checks the timing and resets it if a crash left it changed. This is logged at the
   next game start as "screen timing: ... wasn't at its normal timing when the app started".
+
+### 0.2.7 (side branch `claude/ws-fast-v30`): is code size what limits the V30? (built 2026-12-19)
+Why: NitroSwan (hand-written ARM assembly V30) runs WonderSwan games at full 75 fps on the DS-mode CPU
+of Roxy's 3DS, a much slower chip, while our C core barely keeps up on the 268 MHz ARM11. The o3ds's ARM11
+has a 16 KB instruction cache and no L2 cache. Our main V30 loop was ~61 KB, so the CPU likely keeps
+reloading the interpreter's own code from slow FCRAM. That's a guess this build tests.
+
+What changed (`zzz-small.patch`, and `V30_FLAGS` in build.sh):
+- A memory read is only the page-table lookup now. Before, every read site also had the "fast memory
+  on?" test and two fallback calls written out in full. The rare cases (cartridge SRAM, WonderWitch carts)
+  go through one out-of-line function, `vckit_read_slow`. For WonderWitch, `vckit_update_pages` leaves the
+  whole table NULL, so every read takes the old path.
+- A memory write is one call. `cpu_writemem20` isn't inlined any more, so the tile-cache and palette
+  bookkeeping isn't copied into every instruction.
+- v30mz.c is compiled with -O2 and no loop unrolling (the rest stays -O3 + PGO).
+- Main loop: 60.8 KB -> 38.6 KB. PC check: 0 of 500 ROMs differ.
+
+How to read the result: if Kerorican's per-refresh time drops clearly below 0.2.1's 16.45 ms, code size
+matters, and the next step is a compact rewrite of the instruction handlers (shared operand-decode and
+flag code, so the loop fits in 16 KB). If it's the same or slower, size isn't the limit.

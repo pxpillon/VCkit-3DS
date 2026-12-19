@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.2.6}"
+VERSION="${VERSION:-0.2.7}"
 # Optimisation level for the core. Its Makefile uses -O2 (plus -funroll-loops);
 # the GB runner's Gambatte ran best with -O3.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -43,7 +43,7 @@ if [ ! -d "$WORK/ws" ]; then
 fi
 git -C "$WORK/ws" reset -q --hard
 git -C "$WORK/ws" clean -fdq   # new files a patch adds (v30mz-ops.inc) must not be left over
-# VCkit patches (wsrunner/core-patches/*.patch, in name order): fast-memory, render, timing, v30-speed, v30-tight, zz-measure
+# VCkit patches (wsrunner/core-patches/*.patch, in name order): fast-memory, render, timing, v30-speed, v30-tight, zz-measure, zzz-small
 # (0.1.10-0.1.11 also had w-catchup: catch-up rendering, removed in 0.1.12, no gain; see how-it-works.md)
 for p in "$HERE"/core-patches/*.patch; do [ -f "$p" ] && git -C "$WORK/ws" apply "$p"; done
 # -O2 -> CORE_OPT
@@ -58,7 +58,10 @@ if [ "$CORE_LTO" = 1 ]; then
 fi
 # 0.2.1: with a profile, GCC's tracer (tail duplication: copies of hot code paths) grew the V30 loop from 55 KB
 # to 70 KB, and 0.2.0 was slower than 0.1.14 for Kerorican. -fno-tracer for v30mz.c keeps it at ~61 KB
-V30_FLAGS="${V30_FLAGS--fno-tracer}"
+# 0.2.7 (side branch claude/ws-fast-v30): -O2 without loop unrolling for v30mz.c, to shrink the V30 loop
+# towards the o3ds's 16 KB instruction cache (45 -> 40 KB, with zzz-small.patch); a test of whether code size is
+# what limits the V30's speed
+V30_FLAGS="${V30_FLAGS--fno-tracer -O2 -fno-unroll-loops}"
 [ -n "$V30_FLAGS" ] && printf '\nmednafen/wswan/v30mz.o: CFLAGS += %s\n' "$V30_FLAGS" >> "$WORK/ws/Makefile"
 if [ -n "$GFX_OPT" ]; then
   # a target-specific CFLAGS comes last on the command line, so it wins over -O3 / -funroll-loops

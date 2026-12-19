@@ -1,0 +1,71 @@
+diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
+index e1ef8f4..15a1b27 100644
+--- a/mednafen/wswan/v30mz.c
++++ b/mednafen/wswan/v30mz.c
+@@ -359,19 +359,29 @@ void WSwan_writemem20(uint32 A, uint8 V);
+ uint8 WSwan_readport(uint32 number);
+ void WSwan_writeport(uint32 IOPort, uint8 V);
+ 
+-static INLINE uint8 cpu_readmem20(uint32 A)
++/* VCkit (zzz-small.patch): the o3ds's ARM11 has a 16 KB instruction cache and
++ * no L2, and the V30 loop was ~61 KB, so it kept reloading code from slow
++ * memory. Every memory access is written out in full in every instruction,
++ * so making each one smaller shrinks the whole loop: a read is now only the
++ * table lookup, and everything rare (cartridge SRAM; WonderWitch carts, for
++ * which wswan-memory.c leaves the whole table NULL) is one call to the
++ * function below. A write is a single call (cpu_writemem20 is no longer
++ * inlined). Same results, same order of side effects. */
++static uint8 __attribute__((noinline)) vckit_read_slow(uint32 A)
+ {
+-   if(__builtin_expect(vckit_fast_mem, 1))
+-   {
+-      /* VCkit (v30-speed.patch): one table lookup (bank 1 = NULL) */
+-      const uint8 *page = vckit_rom_page[(A >> 16) & 0xF];
+-      if(__builtin_expect(page != NULL, 1))
+-         return page[A & 0xFFFF];
++   if(vckit_fast_mem)
+       return WSwan_readmem20(A);
+-   }
+    return cpu_readmem20_p(A);
+ }
+ 
++static INLINE uint8 cpu_readmem20(uint32 A)
++{
++   const uint8 *page = vckit_rom_page[(A >> 16) & 0xF];
++   if(__builtin_expect(page != NULL, 1))
++      return page[A & 0xFFFF];
++   return vckit_read_slow(A);
++}
++
+ /* VCkit (v30-speed.patch): a write to internal RAM, done here instead of
+  * through WSwan_writemem20 -> WriteMemCore -> three more functions. The same
+  * steps in the same order: the sound catches up first if the write lands in
+@@ -407,7 +417,7 @@ static INLINE void vckit_ram_write(uint32 offset, uint8 V)
+       WSwan_GfxWSCPaletteRAMWrite(offset, V);
+ }
+ 
+-static INLINE void cpu_writemem20(uint32 A, uint8 V)
++static void __attribute__((noinline)) cpu_writemem20(uint32 A, uint8 V)   /* zzz-small.patch: one call */
+ {
+    if(__builtin_expect(vckit_fast_mem, 1))
+    {
+diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
+index 96603f1..b2d6cf4 100644
+--- a/mednafen/wswan/wswan-memory.c
++++ b/mednafen/wswan/wswan-memory.c
+@@ -69,8 +69,14 @@ static void vckit_update_pages(void)
+    uint32 bank;
+    uint32 mask = (rom_size >> 16) - 1;
+    vckit_fast_mem = !IsWW && wsCartROM;
+-   if(!wsCartROM)
++   if(!vckit_fast_mem)
++   {
++      /* zzz-small.patch: the CPU core now always looks here first; all NULL
++       * sends every read to the normal (or WonderWitch) handlers */
++      for(bank = 0; bank < 16; bank++)
++         vckit_rom_page[bank] = NULL;
+       return;
++   }
+    /* VCkit (v30-speed.patch): one table for every bank, so a read is one
+     * lookup: bank 0 = internal RAM, bank 1 = cartridge SRAM (NULL: the
+     * normal function), banks 2-15 = ROM */

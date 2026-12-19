@@ -1303,6 +1303,44 @@ per frame).
   target: the V30 interpreter (flag work, lazy flags) and whatever the heavy frame does a lot of (block moves?
   memory writes into tile RAM).
 
+### 0.1.14: one copy of the V30 code, hot instructions first (built 2026-12-19)
+
+Why not lazy flags (the 0.1.13 plan): the core already stores flags MAME-style, as raw values that are only turned
+into flag bits when something reads them (`SetSZPF_Byte` is one store; `ZF` is `ZeroVal==0`). Full lazy flags
+would save a handful of ARM instructions per maths instruction, maybe 3%, not the ~290 cycles per V30
+instruction we see.
+
+What the 0.1.13 hardware counters show instead: in Kerorican's heavy frames about a third of the time
+(~1.1 M of ~3.2 M cycles) is the CPU **waiting for instructions** to load. The o3ds ARM11 has a 16 KB
+instruction cache. The V30 interpreter loop was 77 KB, plus a 53 KB second copy (`DoOP_prefixed`) that 0.1.5
+added so prefixed instructions (segment override `ES:`/`SS:`/`CS:`/`DS:`, `LOCK`, `REP`) could keep the
+main loop inlined. In Roxy's 0.1.6 recording, ~7% of all instructions had a segment prefix, so both copies were hot.
+
+Opcode counts: the 0.1.6 PGO recording (`wsrunner/pgo/ws-pgo-profile.bin`) read back with `gcov` (notes files from
+the 0.1.6 sources compiled with `-ftest-coverage`, same paths as the record build). 48.4 M instructions, 175
+different opcodes; the top 110 make up 99%. Top: `mov r16,rm` 8.1%, `mov r8,rm` 6.0%, `jz` 5.7%, group `83`
+5.0%, `test` 4.4%, `mov rm,r16` 4.0%, `jnz` 3.9%, `ES:` 3.7%.
+
+New core patch **`v30-tight.patch`** (applies after `v30-speed`):
+- The instruction handlers moved unchanged to a new file, `mednafen/wswan/v30mz-ops.inc`, included twice.
+- `DoOP` (inlined in the main loop) keeps only the hot set: those 110 opcodes plus every prefix byte
+  (`v30_hot[]` bitmask). For any other opcode the `OP()` macro becomes `goto cold`, so the compiler drops that
+  handler's code from the loop.
+- `DoOP_cold` is a normal function with every handler; the main loop calls it for the other 1% of instructions.
+- Prefix bytes no longer call a second copy: they fetch the next byte and jump back to the top of the same
+  switch (`NEXT_PREFIXED`). `seg_prefix` is cleared once the instruction is done, as the prefix handlers did
+  after their call. No interrupt check between a prefix and its instruction, as before.
+- Result on the 3DS build: main loop 77 KB + 53 KB copy -> **55 KB, no copy** (`DoOP_cold` 50 KB, rarely run).
+- PC check (`wsrunner/pctest/run.sh`, 500 generated ROMs, picture + sound + full save state every frame):
+  **0 of 500 differ** from the 0.1.13 core.
+- Cost: the interpreter loop changed shape, so the 0.1.6 profile no longer matches it (GCC quietly builds it
+  without profile; the rest of the core keeps theirs). If 0.1.14 is faster, a new recording (record build) can
+  get that ~1-2% back.
+
+What to look for in the 0.1.14 benchmark (same bench spots): Kerorican per refresh under 16.72 ms; in the
+hardware lines, fewer instruction cache misses and fewer "cycles waiting for instructions". Klonoa should
+also be a bit faster.
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

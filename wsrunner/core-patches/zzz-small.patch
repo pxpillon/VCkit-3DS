@@ -235,18 +235,9 @@ index 049ce1d..38f931d 100644
           }	
        }
 diff --git a/mednafen/wswan/v30mz.c b/mednafen/wswan/v30mz.c
-index e1ef8f4..426bfb2 100644
+index e1ef8f4..feaa8bc 100644
 --- a/mednafen/wswan/v30mz.c
 +++ b/mednafen/wswan/v30mz.c
-@@ -129,7 +129,7 @@ typedef enum
- #define ReadByte(ea) ((uint8)PhysRead8((ea)))
- #define ReadWord(ea) (PhysRead16((ea)))
- #define WriteByte(ea,val) { cpu_writemem20((ea),val); }
--#define WriteWord(ea,val) { cpu_writemem20((ea),(uint8)(val)); cpu_writemem20(((ea)+1),(val)>>8); }
-+#define WriteWord(ea,val) vckit_write16((ea), (uint16)(val))
- 
- #define read_port(port) cpu_readport(port)
- #define write_port(port,val) cpu_writeport(port,val)
 @@ -359,19 +359,29 @@ void WSwan_writemem20(uint32 A, uint8 V);
  uint8 WSwan_readport(uint32 number);
  void WSwan_writeport(uint32 IOPort, uint8 V);
@@ -294,7 +285,7 @@ index e1ef8f4..426bfb2 100644
  {
     if(__builtin_expect(vckit_fast_mem, 1))
     {
-@@ -420,6 +430,19 @@ static INLINE void cpu_writemem20(uint32 A, uint8 V)
+@@ -420,6 +430,11 @@ static INLINE void cpu_writemem20(uint32 A, uint8 V)
        cpu_writemem20_p(A, V);
  }
  
@@ -303,28 +294,9 @@ index e1ef8f4..426bfb2 100644
 +   vckit_write8(A, V);
 +}
 +
-+/* zzz-small.patch (0.2.8): a 16-bit write is one call too (was two): the
-+ * same two byte writes, low byte first */
-+static void __attribute__((noinline)) vckit_write16(uint32 A, uint16 V)
-+{
-+   vckit_write8(A, (uint8)V);
-+   vckit_write8(A + 1, (uint8)(V >> 8));
-+}
-+
  static INLINE uint8 cpu_readport(uint32 port)
  {
     return vckit_fast_mem ? WSwan_readport(port) : cpu_readport_p(port);
-@@ -435,6 +458,10 @@ static INLINE void cpu_writeport(uint32 port, uint8 V)
- 
- #define PhysRead8(addr) cpu_readmem20(addr)
- 
-+/* zzz-small.patch: 0.2.8 read both bytes of a word with one table lookup
-+ * here, but that made every word read bigger, the loop grew 1.2 KB and the
-+ * V30 got ~7% slower (more instruction cache misses), so it's back to two
-+ * plain reads */
- static INLINE uint16 PhysRead16(uint32 addr)
- {
-  uint16 ret = cpu_readmem20(addr);
 diff --git a/mednafen/wswan/wswan-memory.c b/mednafen/wswan/wswan-memory.c
 index 96603f1..b2d6cf4 100644
 --- a/mednafen/wswan/wswan-memory.c

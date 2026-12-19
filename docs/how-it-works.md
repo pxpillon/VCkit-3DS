@@ -1667,3 +1667,19 @@ saves a lookup each time). The tile-cache module's memory went from about 1.1 MB
   isn't marked on. `st_state()` tells "couldn't read" (no GPU access) apart from "not normal", so
   the log doesn't report a false "NO".
 - PC check: 0 of 500.
+
+**0.2.9 result (tested 2026-12-19):**
+- V30 time is still 7.47 ms in Kerorican (0.2.8: 7.48, 0.2.7: 6.98). So the inline 16-bit read
+  wasn't the cause. What's left is the one-call 16-bit write, or the code simply sitting at different
+  addresses (the instruction cache is 4-way set associative, so where code lands can make pieces evict
+  each other).
+- Klonoa at 75 Hz in real play: still 31% of frames not drawn. Drawn frames take 16-21 ms in play,
+  against 12.6 ms in the benchmark. The saved benchmark spot is a calm moment, much lighter than
+  normal play, so "fits 75 Hz in the benchmark" doesn't mean it fits in play.
+- The 75 Hz switching worked cleanly (on, then back to normal, checked: yes).
+
+### 0.2.10 (side branch, built 2026-12-19)
+- The V30 code is exactly 0.2.7's again (the 16-bit write is two calls, as before). Loop: 38,636
+  bytes, the same as 0.2.7. The 0.2.8 drawing changes stay. If the V30 time goes back to ~6.98 ms,
+  the 16-bit write was the cause. If it stays at ~7.47, it's where the code lands in memory.
+- PC check: 0 of 500.

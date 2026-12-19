@@ -1060,7 +1060,7 @@ compared with 0.1.6 and later builds on `bench-results.txt`. Later: lazy flags i
 profile (14 source files, 53,658 bytes). As expected, the counting made it very slow (60-90 ms frames in busy
 parts). She didn't save a benchmark spot in this build, and its numbers wouldn't be comparable anyway.
 
-### 0.1.7: PGO use build (built, waiting for Roxy's test)
+### 0.1.7: PGO use build (benchmarked 2026-12-19)
 
 - `wsrunner/pgo/ws-pgo-profile.bin` is her 0.1.6 recording. `build.sh` now defaults to `CORE_PGO=use`: it
   unpacks the recording into `.gcda` files next to the core's sources (`gcov-tool merge-stream`) and compiles
@@ -1073,6 +1073,24 @@ parts). She didn't save a benchmark spot in this build, and its numbers wouldn't
   numbers in the log ("new pictures a second") can also be compared with 0.1.5 (Kerorican 43.7, Klonoa 46.6).
 - If the core or its patches change, the profile no longer matches. Changed functions get no profile (GCC
   warns), so make a new recording (`CORE_PGO=record`).
+
+**0.1.7 benchmark on her o3ds** (her spots: Kerorican mid-song, Klonoa in a level):
+
+| Game | Drawn frame | Hidden frame | Per refresh (budget 16.72 ms) |
+|---|---|---|---|
+| Kerorican | 20.61 ms (max 28.13) | 3.52 ms | ~21.5 ms: behind |
+| Klonoa | 13.80 ms (max 14.31) | 4.82 ms | ~15.1 ms: keeps up |
+
+At Kerorican's spot the CPU side is light (hidden 3.5 ms), but drawing costs ~17 ms (drawn - hidden).
+There, the picture is the bottleneck, not the V30. She only ran the benchmarks, so there's no real-play
+comparison with 0.1.5.
+
+### 0.1.8: comparison build without PGO (built, waiting for Roxy's test)
+
+`VERSION=0.1.8 CORE_PGO=off build.sh`: -O3 + LTO, the same settings as 0.1.5, plus the 0.1.6 benchmark. It
+is saved as `builds/vckit-ws-runner-test-0.1.8-nopgo.cia` (`build.sh`'s default stays `use`). Same title ID,
+so it finds the same `bench.state` files and adds its line to the same `bench-results.txt`. After that she
+reinstalls whichever build is faster.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

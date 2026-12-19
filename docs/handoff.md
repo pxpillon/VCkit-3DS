@@ -43,8 +43,9 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   writes), -25% instructions on PC. 0.1.5 logs: Kerorican 43.7, Klonoa 46.6 new pictures/s (best yet, still ~2 ms short).
   0.1.6 (PGO record build + Y-to-save benchmark spot) recorded fine. **0.1.7 = PGO use build from that recording
   (`wsrunner/pgo/ws-pgo-profile.bin`), built, waiting for her test**: she saves a benchmark spot (Y) in each game,
-  restarts, and sends the logs + `bench-results.txt`. Compare with 0.1.5's real-play numbers; a non-PGO build on the
-  same bench.state may be needed for a fair comparison (how-it-works.md section 9 "0.1.7"). Later: lazy flags. Idea: give the GB runner the same per-game logs.
+  restarts, and sends the logs + `bench-results.txt`. 0.1.7 benchmarked: Kerorican 21.5 ms per refresh (drawing ~17 ms
+  at her spot!), Klonoa 15.1 ms. **0.1.8 = the same without PGO, only for comparing** (`builds/vckit-ws-runner-test-0.1.8-nopgo.cia`),
+  waiting for her bench-results.txt (how-it-works.md section 9 "0.1.8"). Then: look at why Kerorican's drawing is so heavy. Later: lazy flags. Idea: give the GB runner the same per-game logs.
 - Other consoles: not started. Research first which core is the usual best choice on o3ds.
 
 **Super Game Boy (0.2.6, built, waiting for Roxy's test):** she cares about the **colours** (per-screen

@@ -1214,6 +1214,7 @@ static C2D_TextBuf static_buf;
 static C2D_Text txt_top_hint, txt_top_hint2, txt_bot_hint, txt_bot_hint2;
 static C2D_Text txt_paused, txt_paused2, txt_paused3, txt_paused5;
 static C2D_Text txt_logpath, txt_change, txt_bench_hint;
+static C2D_Text txt_screen_hint; /* 0.2.2 */
 static C2D_Text txt_bench_saved; /* "Benchmark spot saved", 3 s on the top screen */
 static u64 bench_saved_at;
 
@@ -1439,6 +1440,7 @@ static void draw_frame(bool paused)
       if (game_count > 1)
          draw_centered(&txt_change, BOT_W / 2.0f, 190, 0.45f, dim);
       draw_centered(&txt_bench_hint, BOT_W / 2.0f, 104, 0.45f, dim);
+      draw_centered(&txt_screen_hint, BOT_W / 2.0f, 226, 0.35f, dim);
    }
    else
    {
@@ -1560,6 +1562,188 @@ static void palette_step(int dir)
 }
 
 /* ---------- Start and main loop ---------- */
+/* ---- 0.2.2: top screen refresh-rate test (75 Hz research, docs/research.md) ----
+ * The top LCD's timing is set by the display controller PDC0 (GSP registers
+ * 0x400400 and up). Refresh = pixel clock / (horizontal total x vertical
+ * total); the console uses 450 x 413 = 59.83 Hz. The vertical total can't go
+ * below the 400 visible lines, so a faster rate needs shorter lines: a smaller
+ * horizontal total, with the horizontal position registers moved down by the
+ * same amount (the 240 visible pixels and the sync stay the same length; only
+ * the blank part before the picture gets shorter). Values from fastboot3DS's
+ * setupDislayController. Only the top screen (PDC0) is touched; the bottom
+ * screen shows the controls and the measured rate. A new rate switches back by
+ * itself after 10 s unless A is pressed, and always when the test is left,
+ * HOME is pressed, the lid is closed or the app exits. */
+#define PDC0_REGS 0x400400
+#define ST_WORDS  26                 /* PDC0 0x00-0x64 */
+static u32  st_orig[ST_WORDS];
+static bool st_changed;
+static const u32 st_expect_h[8] = { 450, 209, 449, 449, 0, 207, 209, 453u << 16 | 449 };
+static const struct { const char *name; u32 htotal; } st_modes[] = {
+   { "normal (59.83 Hz)", 450 },
+   { "65 Hz", 414 },
+   { "70 Hz", 385 },
+   { "75.4 Hz (WonderSwan 75.47)", 357 },
+};
+#define ST_MODES (int)(sizeof(st_modes) / sizeof(st_modes[0]))
+
+static u32 st_shift(u32 v, u32 d)   /* moves each 16-bit position down by d (0 stays 0) */
+{
+   u32 lo = v & 0xFFFF, hi = v >> 16;
+   if (lo >= d) lo -= d;
+   if (hi >= d) hi -= d;
+   return hi << 16 | lo;
+}
+
+static void st_apply(int m)
+{
+   u32 h[8], disp, d = 450 - st_modes[m].htotal;
+   int i;
+   if (m == 0)
+   {
+      if (!st_changed) return;
+      GSPGPU_WriteHWRegs(PDC0_REGS, &st_orig[0], 4);          /* total first (growing) */
+      GSPGPU_WriteHWRegs(PDC0_REGS + 4, &st_orig[1], 7 * 4);
+      GSPGPU_WriteHWRegs(PDC0_REGS + 0x60, &st_orig[24], 4);
+      st_changed = false;
+      return;
+   }
+   for (i = 1; i < 8; i++) h[i] = st_shift(st_orig[i], d);
+   h[0] = st_modes[m].htotal;
+   disp = st_shift(st_orig[24], d);
+   if (st_changed)   /* from another faster mode: back to normal first */
+      st_apply(0);
+   GSPGPU_WriteHWRegs(PDC0_REGS + 4, &h[1], 7 * 4);           /* positions first (shrinking) */
+   GSPGPU_WriteHWRegs(PDC0_REGS + 0x60, &disp, 4);
+   GSPGPU_WriteHWRegs(PDC0_REGS, &h[0], 4);
+   st_changed = true;
+}
+
+static void st_hook(APT_HookType hook, void *param)
+{
+   (void)param;
+   if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT)
+      st_apply(0);
+}
+
+static void screen_test(void)
+{
+   aptHookCookie cookie;
+   C2D_TextBuf buf = C2D_TextBufNew(1024);
+   int sel = 0, applied = 0, i;
+   bool keep = true, ok = true;
+   u64 applied_at = 0, m_t0 = svcGetSystemTick();
+   u32 m_f0 = C3D_FrameCounter(0), frame = 0;
+   float hz = 0.0f;
+   char msg[160] = "";
+
+   GSPGPU_ReadHWRegs(PDC0_REGS, st_orig, sizeof(st_orig));
+   {
+      char line[400]; int n = 0;
+      for (i = 0; i < ST_WORDS; i++)
+         n += snprintf(line + n, sizeof(line) - n, "%s%lx", i ? " " : "", (unsigned long)st_orig[i]);
+      dlog("screen test: PDC0 0x00-0x64 = %s", line);
+   }
+   for (i = 0; i < 8; i++)
+      if (st_orig[i] != st_expect_h[i]) ok = false;
+   if (st_orig[24] != (449u << 16 | 209)) ok = false;
+   if (!ok)
+   {
+      dlog("screen test: horizontal timing isn't the expected 450/209/449...; rates not offered");
+      snprintf(msg, sizeof(msg), "This screen's timing isn't the known one: test off");
+   }
+   aptHook(&cookie, st_hook, NULL);
+
+   while (aptMainLoop())
+   {
+      u32 down;
+      u64 now = svcGetSystemTick();
+      C2D_Text t1, t2, t3, t4, t5, t6;
+      char l1[120], l2[120], l3[120], l4[160];
+
+      hidScanInput();
+      down = hidKeysDown();
+      if (down & KEY_B) break;
+      if (ok && (down & KEY_DRIGHT)) sel = (sel + 1) % ST_MODES;
+      if (ok && (down & KEY_DLEFT))  sel = (sel + ST_MODES - 1) % ST_MODES;
+      if (ok && (down & KEY_A))
+      {
+         if (sel != applied)
+         {
+            st_apply(sel);
+            applied = sel;
+            keep = sel == 0;
+            applied_at = osGetTime();
+            m_t0 = now; m_f0 = C3D_FrameCounter(0); hz = 0.0f;
+            dlog("screen test: switched to %s (horizontal total %lu)", st_modes[sel].name,
+                  (unsigned long)st_modes[sel].htotal);
+            msg[0] = 0;
+         }
+         else if (!keep)
+         {
+            keep = true;
+            dlog("screen test: kept %s", st_modes[applied].name);
+         }
+      }
+      if (applied && !keep && osGetTime() - applied_at > 10000)
+      {
+         st_apply(0);
+         dlog("screen test: %s not confirmed in 10 s, switched back", st_modes[applied].name);
+         snprintf(msg, sizeof(msg), "%s not confirmed: switched back", st_modes[applied].name);
+         applied = 0; keep = true;
+         m_t0 = now; m_f0 = C3D_FrameCounter(0); hz = 0.0f;
+      }
+      if (now - m_t0 >= SYSCLOCK_ARM11)   /* refreshes counted over each second */
+      {
+         u32 f = C3D_FrameCounter(0);
+         hz = (float)(f - m_f0) * (float)SYSCLOCK_ARM11 / (float)(now - m_t0);
+         dlog("screen test: %s: measured %.2f refreshes per second", st_modes[applied].name, hz);
+         m_t0 = now; m_f0 = f;
+      }
+
+      C2D_TextBufClear(buf);
+      snprintf(l1, sizeof(l1), "Screen test. Now: %s", st_modes[applied].name);
+      snprintf(l2, sizeof(l2), "Measured: %.2f refreshes per second", hz);
+      snprintf(l3, sizeof(l3), "Left / Right: %s", st_modes[sel].name);
+      if (applied && !keep)
+         snprintf(l4, sizeof(l4), "A: keep it (switches back in %d s)",
+               10 - (int)((osGetTime() - applied_at) / 1000));
+      else
+         snprintf(l4, sizeof(l4), "A: try it");
+      C2D_TextParse(&t1, buf, l1); C2D_TextParse(&t2, buf, l2); C2D_TextParse(&t3, buf, l3);
+      C2D_TextParse(&t4, buf, l4); C2D_TextParse(&t5, buf, "B: back to normal and leave");
+      C2D_TextParse(&t6, buf, msg);
+
+      C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+      /* top: a bar moving 4 pixels per refresh, and a square that swaps colour
+       * every refresh: smooth motion and a steady square = every refresh shown */
+      C2D_TargetClear(top_target, C2D_Color32(0, 0, 0, 255));
+      C2D_SceneBegin(top_target);
+      C2D_DrawRectSolid((float)((frame * 4) % TOP_W), 0, 0.5f, 8, SCR_H, C2D_Color32(255, 255, 255, 255));
+      C2D_DrawRectSolid(8, 8, 0.5f, 32, 32, (frame & 1) ? C2D_Color32(255, 0, 0, 255) : C2D_Color32(0, 255, 0, 255));
+      for (i = 0; i < 10; i++)   /* edge marks: a shifted or cut picture shows here */
+      {
+         C2D_DrawRectSolid(0, i * 24.0f, 0.5f, 4, 12, C2D_Color32(0, 128, 255, 255));
+         C2D_DrawRectSolid(TOP_W - 4, i * 24.0f, 0.5f, 4, 12, C2D_Color32(0, 128, 255, 255));
+      }
+      C2D_TargetClear(bot_target, C2D_Color32(0, 0, 0, 255));
+      C2D_SceneBegin(bot_target);
+      draw_centered(&t1, BOT_W / 2.0f, 30, 0.5f, C2D_Color32(240, 240, 240, 255));
+      draw_centered(&t2, BOT_W / 2.0f, 60, 0.5f, C2D_Color32(240, 240, 240, 255));
+      draw_centered(&t3, BOT_W / 2.0f, 110, 0.5f, C2D_Color32(240, 240, 240, 255));
+      draw_centered(&t4, BOT_W / 2.0f, 140, 0.5f, C2D_Color32(240, 240, 240, 255));
+      draw_centered(&t5, BOT_W / 2.0f, 170, 0.45f, C2D_Color32(140, 145, 155, 255));
+      draw_centered(&t6, BOT_W / 2.0f, 205, 0.45f, C2D_Color32(255, 200, 80, 255));
+      C3D_FrameEnd(0);
+      frame++;
+   }
+   st_apply(0);
+   aptUnhook(&cookie);
+   C2D_TextBufDelete(buf);
+   dlog("screen test: left, top screen back to normal");
+   vbl_last = C3D_FrameCounter(0);
+}
+
 static void fail(const char *msg)
 {
    C2D_Text a, b;
@@ -2250,6 +2434,7 @@ int main(void)
    text_once(&txt_paused5,   "L / R: picture filter.  SELECT in game: turn screen");
    text_once(&txt_change,    "X: save and change game");
    text_once(&txt_bench_hint, "Y: save this spot as the benchmark");
+   text_once(&txt_screen_hint, "Up: screen refresh-rate test");
    {
       int i;
       char line[80];
@@ -2374,6 +2559,13 @@ int main(void)
             palette_step(down & KEY_A ? 1 : -1);
          if (paused && (down & KEY_Y))
             bench_save();
+         if (paused && (down & KEY_DUP))
+         {
+            dlog("screen test (Up while paused)");
+            screen_test();
+            loop_prev = 0;
+            refresh_last = 0;
+         }
          if (paused && (held & KEY_START) && (held & KEY_SELECT))
          {
             quit_requested = true;

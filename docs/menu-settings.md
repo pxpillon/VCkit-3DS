@@ -157,3 +157,9 @@ Save states, volume, show FPS, button mapping, Circle Pad as D-Pad, overlay on /
 - Names differ per emulator. The menu uses one set of choices (Original, 4:3, Stretch; Integer, Fit) and each adapter turns them into its own values.
 - Not yet checked: whether RetroArch's bottom-screen menu can be switched off cleanly, and how each
   emulator hands over the bottom screen (next research step).
+
+## Screen refresh-rate test (Up while paused, 0.2.2): test builds only
+
+Tries faster refresh rates on the top screen (65, 70, 75.4 Hz) to see if the o3ds LCD accepts them. Left / Right
+picks a rate, A tries it, A again keeps it, B goes back to normal and leaves. Without the second A it goes back to
+normal after 10 seconds by itself. The bottom screen shows the measured rate.

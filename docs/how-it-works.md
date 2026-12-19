@@ -1405,6 +1405,27 @@ profile gained; Klonoa gained a little.
 - The fine-tuning stops here (Roxy and I agreed, 2026-12-19): 0.2.1 is the base. Next is the 75 Hz judder,
   which needs drawing every frame, so it also needs more speed (see the judder research in research.md).
 
+### 0.2.2: top screen refresh-rate test (built 2026-12-19)
+
+Emulator unchanged from 0.2.1. New: **Up while paused** opens a screen test (`screen_test()` in main.c), to find
+out whether the o3ds top LCD accepts a faster refresh, ahead of a 75 Hz mode (research.md "75 Hz WonderSwan").
+
+- On entry it reads the top screen's display controller registers (PDC0, GSP `0x400400`-`0x400464`, with
+  `GSPGPU_ReadHWRegs`) and logs them. If the horizontal ones aren't the known values (450, 209, 449, 449, 0, 207,
+  209, 453/449 and 449/209 at 0x60, from fastboot3DS), the test refuses to change anything.
+- Rates offered (Left / Right, A to try): normal 59.83 Hz (horizontal total 450), 65 Hz (414), 70 Hz (385),
+  75.4 Hz (357; the WonderSwan is 75.47). Vertical timing (413 lines) is never touched. Shorter lines: the
+  horizontal total and every horizontal position register move down by the same amount (`st_shift`), so the
+  240 visible pixels, the front porch and the sync stay the same length and only the blank part before the
+  picture gets shorter. Positions are written before the total when shrinking, the total first when growing.
+- Safety: a new rate switches back by itself after 10 s unless A is pressed again; B, leaving the test, HOME,
+  closing the lid and exiting the app always switch back (`aptHook` on suspend / sleep / exit). Only the top
+  screen is touched, so the bottom screen (controls, measured rate) stays readable whatever the top shows.
+- Measured rate: refreshes counted with `C3D_FrameCounter(0)` (top screen VBlank) against the system tick,
+  every second, on screen and in the log ("screen test: ... measured N refreshes per second").
+- Top screen pattern: a bar moving 4 pixels per refresh (smooth = every refresh shown), a square that swaps
+  red / green every refresh, and blue marks on the left and right edges (a shifted or cut picture shows there).
+
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.
 

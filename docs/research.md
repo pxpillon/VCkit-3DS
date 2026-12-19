@@ -240,3 +240,30 @@ second core).
 
 Sources: github.com/exsilium/3ds-d2/issues/84; github.com/derrekr/fastboot3DS (gfx.c). 3dbrew.org (GPU external
 registers) wasn't reachable from the build session.
+
+## Faster V30: what exists (researched 2026-12-19)
+
+**NitroSwan** (Fredrik "FluBBa" Ahlström, github.com/FluBBaOfWard/NitroSwan, v0.7.8 Dec 2026): a WonderSwan /
+Color emulator for the Nintendo DS(i)/3DS (runs in DS mode, e.g. from TWiLight Menu++). Written mostly in ARM
+assembly, on the DS's ARM9 (67 MHz on DS, 133 MHz in DSi/3DS TWL mode): 2-4x slower clock than the o3ds ARM11
+(268 MHz). Its todo list names only a handful of games as slow (60-68 fps of 75: Mingle Magnet, Nazo Ou Pocket,
+Puyo Puyo Tsuu, Side Pocket, Time Bokan); Klonoa is listed only in another section. It has "Allow Refresh Change"
+(sets the DS screen to the WonderSwan's rate) and optional CPU speed hacks (idle-loop skipping, SpeedHacks.s).
+- Its CPU core **ARMV30MZ** (github.com/FluBBaOfWard/ARMV30MZ, v0.8.12): a NEC V30MZ interpreter in ARM32 assembly
+  (~145 KB source), "all opcodes should behave pretty much like the real deal", cycle timing close to hardware;
+  needs memory/IO hooks (`cpuReadMem20`, `v30ReadPort`...). Also used by SwanGBA (GBA, 16.8 MHz ARM7).
+- **No licence file** in either repo, and none found in the sources: by default that means all rights reserved.
+  Using its code in VCkit would need the author's permission (contacts in its README). Reading it for ideas
+  is a different matter from copying.
+- What it shows: a WonderSwan can run at full speed on far weaker ARM chips. Our C interpreter at ~270 cycles per
+  instruction is the outlier, not the 3DS.
+
+**DOSBox dynrec on ARM (8086 family):** the GP2X ARM backend was ~45-55% faster than its simple interpreter
+(vogons / pyra-handheld threads, ~2009); other platforms got 4-6x. A dynarec also needs executable memory: on the
+3DS that's `svcControlProcessMemory` with MEMOP_PROT (as ScummVM's 3DS plugin loader does), which works under
+Luma for homebrew with the right access.
+
+Options, least to most work: try NitroSwan itself in DS mode (no work, loses VCkit's per-game CIAs); ask the author
+for permission to use ARMV30MZ in the runner (glue to Beetle's memory/IO, check on PC under qemu-arm); write our
+own faster interpreter using the same known techniques (threaded dispatch, registers kept in ARM registers, flags
+from the ARM's own flags); a dynarec (biggest).

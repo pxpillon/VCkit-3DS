@@ -5,7 +5,7 @@
 set -euo pipefail
 ROM="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 # Optimisation level for the core. Its Makefile uses -O2 (plus -funroll-loops);
 # the GB runner's Gambatte ran best with -O3.
 CORE_OPT="${CORE_OPT:-O3}"
@@ -56,6 +56,10 @@ if [ "$CORE_LTO" = 1 ]; then
   grep -q -- "-mword-relocations -flto" "$WORK/ws/Makefile"
   grep -q "arm-none-eabi-gcc-ar" "$WORK/ws/Makefile"
 fi
+# 0.2.1: with a profile, GCC's tracer (tail duplication: copies of hot code paths) grew the V30 loop from 55 KB
+# to 70 KB, and 0.2.0 was slower than 0.1.14 for Kerorican. -fno-tracer for v30mz.c keeps it at ~61 KB
+V30_FLAGS="${V30_FLAGS--fno-tracer}"
+[ -n "$V30_FLAGS" ] && printf '\nmednafen/wswan/v30mz.o: CFLAGS += %s\n' "$V30_FLAGS" >> "$WORK/ws/Makefile"
 if [ -n "$GFX_OPT" ]; then
   # a target-specific CFLAGS comes last on the command line, so it wins over -O3 / -funroll-loops
   printf '\nmednafen/wswan/gfx.o mednafen/wswan/tcache.o: CFLAGS += -%s -fno-unroll-loops\n' "$GFX_OPT" >> "$WORK/ws/Makefile"

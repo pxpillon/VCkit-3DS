@@ -1366,7 +1366,7 @@ also be a bit faster.
 - Her file then goes to `wsrunner/pgo/ws-pgo-profile.bin`, and the next build is a normal `use` build. That
   build is **0.2.0**, not 0.1.16: the CIA's micro version can't go above 15.
 
-### 0.2.0: PGO use build from the new recording (built 2026-12-19)
+### 0.2.0: PGO use build from the new recording (tested 2026-12-19)
 
 - Roxy's 0.1.15 recording (`wsrunner/pgo/ws-pgo-profile.bin`, 51,426 bytes): ~58 s of Kerorican then ~32 s of
   Klonoa in one session. The counts add up while the app stays open (switching games with X keeps them), so
@@ -1377,6 +1377,21 @@ also be a bit faster.
   instruction cache is better or worse is what this benchmark shows.
 - Compare with 0.1.14 (16.87 ms per refresh for Kerorican, 15.06 for Klonoa).
 - Version 0.2.0 because the CIA micro version can't go above 15.
+
+**0.2.0 results:** Kerorican **17.00 ms** per refresh (0.1.14: 16.87), Klonoa **14.97** (0.1.14: 15.06).
+Kerorican's V30 8.12 / 7.91 ms (0.1.14: 8.03 / 7.68); heavy frame waiting for instructions 0.99 M cycles
+(0.1.14: 0.88 M), instruction cache misses 34,313 (32,199). So for Kerorican the bigger loop cost more than the
+profile gained; Klonoa gained a little.
+
+### 0.2.1: profile kept, V30 loop not grown (built 2026-12-19)
+
+- What grew the loop: GCC's **tracer** (`-ftracer`, turned on by `-fprofile-use`). It makes copies of hot code
+  paths (tail duplication) so each copy can be optimised for one path. Size test with the profile: as built
+  70 KB; `-fno-tracer` 61 KB; no unrolling or -O2 didn't help (69-70 KB); loop peeling/unswitching no change.
+- `build.sh` adds `mednafen/wswan/v30mz.o: CFLAGS += -fno-tracer` to the core Makefile (`V30_FLAGS`, empty to
+  turn off). Everything else as 0.2.0, same profile.
+- V30 loop: 61 KB with profile (0.1.14: 55 KB without; 0.2.0: 70 KB with). To beat: 0.1.14's 16.87 ms for
+  Kerorican, 0.2.0's 14.97 for Klonoa.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

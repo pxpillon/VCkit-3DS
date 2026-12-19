@@ -1477,7 +1477,7 @@ The top screen can run at ~75.4 Hz (0.2.3 result), so each WonderSwan frame gets
 - Only the top screen changes; a game swiped to the bottom screen runs at the top screen's pace but shows on the
   60 Hz bottom screen (judders there, as before).
 
-### 0.2.5: screen-transition stutter, send-to-claude.zip (built 2026-12-19)
+### 0.2.5: screen-transition stutter, send-to-claude.zip (tested 2026-12-19)
 
 **Transitions (from the 0.2.1-0.2.3 Kerorican logs).** In normal play the game's V30 runs ~2,200 instructions a
 frame and is halted ~85% of the time. In screen transitions it runs 8,000-11,000 and is halted about half the
@@ -1494,6 +1494,17 @@ with the `.txt` files of `ws-logs/` (not the `.wav`), the `.txt` files of the ti
 (`game-folders/...`: bench-results, filter, palette, refresh, screen; not saves or bench.state), and
 `ws-pgo-profile.bin` if present. Plain "stored" zip (no compression), CRC-32, written by hand (local headers +
 central directory); checked on PC with `unzip -t`. Roxy downloads it through 3dsDL in her tablet's browser.
+
+**0.2.5 results (first send-to-claude.zip: it works, 15 files).**
+- Transitions: the longest loops dropped from 67-80 ms (0.2.4, up to 4 frames) to 40-45 ms (2 frames); in those
+  seconds the game runs at ~63-67 frames a second instead of 75 (slows a little) with 45-49 pictures shown.
+- 75 Hz mode, as logged at game close: **Kerorican 35% of frames not drawn, Klonoa 30-33%**. Klonoa's drawn frame
+  (13.58 ms) plus the rest of the loop (~1 ms) is just over the 13.26 ms budget, so it falls behind almost every
+  refresh and alternates drawn / not drawn: roughly 50 new pictures a second, unevenly. Klonoa also averaged
+  ~67 frames a second (game slower). So the 75 Hz mode needs more speed before it's better than 60 Hz:
+  drawn frames under ~12 ms (Klonoa ~12% faster, Kerorican more).
+- Benchmark 0.2.5 at 60 Hz: Kerorican 16.63 of 16.72 ms per refresh (0.2.1: 16.45; the catch-up cap doesn't
+  touch the benchmark: noise or the log/zip code), Klonoa 13.59 ms drawn.
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

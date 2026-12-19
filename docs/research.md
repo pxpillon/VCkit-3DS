@@ -181,3 +181,31 @@ Roxy wants WonderSwan next: it ran badly on her o3ds (most likely RetroArch's Be
   the GBA side can be paused while a menu is open. Save states stay out either way.
 - The other road is an emulator (mGBA in a runner, like GB / WS) where a full menu and save states work,
   but GBA emulation is heavy on an o3ds.
+
+## Old 3DS second core (syscore) for the WonderSwan runner (2026-12-19)
+
+The question: can drawing move to the o3ds's second CPU core, so it stops pushing the V30 emulator out of
+core 0's caches (WS 0.1.11: Kerorican's V30 is ~9 ms slower in drawn frames) and runs in parallel?
+
+Confirmed from source code:
+- **matbo87's Snes9x 3DS** (our SNES base) calls `APT_SetAppCpuTimeLimit(45)` on the o3ds and runs threads on core 1
+  (`device3DS.secondaryCore`): sound mixing, MSU streaming, save writing (`source/3dsutils.cpp`, `3dssound.cpp`). On the
+  New 3DS it uses core 2 with no limit.
+- **bubble2k16's emus3ds** (PicoDrive / TemperPCE / VirtuaNES 3DS) calls `APT_SetAppCpuTimeLimit(30)` and runs the sound
+  mixing thread on core 1 (`src/3ds/3dssound.cpp`). PicoDrive's release notes: the second core emulates the YM2612 FM
+  chip, and the screen is drawn on the main core.
+- None of the emulators checked draws on core 1.
+
+From forums and wikis (not verified):
+- Core 1 on the o3ds is capped at ~30% for apps (some say up to 80% works for .3dsx, others report hard locks above 30);
+  the kernel preempts an app thread on core 1 once it uses up its share.
+- Azahar (emulator) doesn't enforce the core-1 limit, so timings must be checked on hardware.
+
+What that means for a design:
+- Fine-grained hand-offs between the cores (catch-up style, waiting for core 1 mid-frame) are risky: core 1 can be
+  preempted for a while, and core 0 would sit waiting.
+- The usual safe pattern is a **render thread fed by a log** (as in Dolphin's GPU thread, PCSX2's MTGS, DuckStation's GPU
+  thread). Core 0 emulates and records every video write (port or video RAM) with its line number. Core 1 keeps its own
+  copy of the video state and RAM and replays the log line by line while drawing, so each line is exact. Core 0 never
+  waits. If core 1 falls behind, a frame isn't drawn, but the game doesn't slow down.
+- Budget: Kerorican's drawing is ~6 ms a frame; at a 30-45% cap, core 1 can draw roughly 50-75 frames a second at best.

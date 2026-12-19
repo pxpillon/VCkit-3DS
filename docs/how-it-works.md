@@ -1303,7 +1303,7 @@ per frame).
   target: the V30 interpreter (flag work, lazy flags) and whatever the heavy frame does a lot of (block moves?
   memory writes into tile RAM).
 
-### 0.1.14: one copy of the V30 code, hot instructions first (built 2026-12-19)
+### 0.1.14: one copy of the V30 code, hot instructions first (tested 2026-12-19)
 
 Why not lazy flags (the 0.1.13 plan): the core already stores flags MAME-style, as raw values that are only turned
 into flag bits when something reads them (`SetSZPF_Byte` is one store; `ZF` is `ZeroVal==0`). Full lazy flags
@@ -1340,6 +1340,21 @@ New core patch **`v30-tight.patch`** (applies after `v30-speed`):
 What to look for in the 0.1.14 benchmark (same bench spots): Kerorican per refresh under 16.72 ms; in the
 hardware lines, fewer instruction cache misses and fewer "cycles waiting for instructions". Klonoa should
 also be a bit faster.
+
+**0.1.14 results (Roxy's o3ds, same bench spots):**
+
+| | 0.1.13 | 0.1.14 |
+|---|---|---|
+| Kerorican per refresh | 17.38 ms | **16.87 ms** (budget 16.72) |
+| Kerorican V30, drawn / hidden frames | 8.61 / 8.28 ms | 8.03 / 7.68 ms |
+| Kerorican heavy frame: cycles waiting for instructions | 1.115 M | 0.878 M |
+| Kerorican instruction cache misses (heavy drawn frame) | 39,918 | 32,199 |
+| Klonoa per refresh | 14.99 ms | 15.06 ms |
+
+- Kerorican's V30 got ~7% faster (~0.6 ms a frame) even without its PGO profile; it's now ~0.15 ms per
+  refresh short of full speed on average.
+- Klonoa unchanged (+0.07 ms, noise or the lost profile); its V30 (4.7 ms) was never limited by code loading.
+- Next: a new PGO recording so the interpreter gets its profile back (0.1.7 vs 0.1.8 showed 1-2%).
 
 Not yet: more speed work from the 0.1.1 log (the CPU core itself, profile-guided optimisation like the GB runner),
 save states, sound filter choice, the VCkit menu.

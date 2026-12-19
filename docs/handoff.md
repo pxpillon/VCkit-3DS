@@ -53,10 +53,10 @@ Gambatte: debug log -> find the real cause -> fix -> new QR build.
   (how-it-works.md section 9 "0.1.12 results"). If confirmed, the real problem is V30 speed, not caches. 0.1.13 (two-pass benchmark) **confirmed it**: heavy frames 9,698 V30
   instructions, light 1,930. Kerorican real cost: V30 ~8.4 ms a frame + drawing 7.7 ms; ~17.4 of 16.72 ms per refresh.
   Next: V30 speed (how-it-works.md section 9 "0.1.13 results"). Lazy flags dropped (flags already stored lazily, ~3% at best).
-  **0.1.14 (waiting for Roxy's benchmark):** heavy frames spend ~1/3 of their time waiting for instructions (16 KB I-cache vs a
+  **0.1.14 (tested: Kerorican 17.38 -> 16.87 ms per refresh, V30 ~7% faster; Klonoa 15.06, unchanged):** heavy frames spend ~1/3 of their time waiting for instructions (16 KB I-cache vs a
   77 KB + 53 KB interpreter). New patch `v30-tight`: one copy, the 110 hottest opcodes (99% of her 0.1.6 recording, read back
   with gcov) in the loop, the rest in `DoOP_cold`; 0 of 500 PC ROMs differ. Interpreter now has no PGO (profile no longer
-  matches); if faster, do a new record build. PC test tools:
+  matches); next: new record build (0.1.15) so the interpreter gets PGO back. PC test tools:
   `wsrunner/pctest/run.sh`.
   **Screen idea, after the speed work (Roxy agreed to do speed first):** a 75 Hz game on the 60 Hz 3DS screen judders even at
   full speed (every 4th refresh skips a frame). Options: research whether the 3DS LCD timing can be set to 75 Hz (unconfirmed;
